@@ -1,120 +1,123 @@
 # Tennis League Results
 
-A members-only website for a tennis league, hosted free on GitHub Pages.
+A members-only website for a tennis league. It's hosted free on GitHub Pages, and a Google Sheet is the database. You don't need any accounts beyond the Google account you already have.
 
-- **Sign in:** only emails on the league's members list can sign in. They get a one-time code by email, so there are no passwords.
+- **Sign in:** only emails on the league's members list can sign in. Each person gets a one-time code by email, so there are no passwords.
 - **Log a win:** the **winning captain** enters the score: two sets, plus a championship tiebreak at one set all.
-- **Confirm:** the **losing captain** is emailed and confirms the result, or disputes it with a reason. The league address is emailed either way.
-- **Results:** confirmed results go straight into the league table for each division, alongside a list of matches.
+- **Confirm:** the **losing captain** is emailed and confirms the result, or disputes it with a reason. The league is emailed either way.
+- **Results:** confirmed results go straight into each division's league table, alongside a list of matches.
 
-Try it without setting anything up: open the site while `js/config.js` is empty and it runs in **demo mode** with sample teams and results.
+To try it without setting anything up, open the site while `js/config.js` is empty. It runs in **demo mode** with sample teams and results.
 
 ---
 
 ## How it fits together
 
 ```
- Browser ── GitHub Pages: index.html, css/, js/  (no secrets in here)
+ Browser ── GitHub Pages: index.html, css/, js/   (no secrets in here)
     │
-    │  sign-in code, then reads/writes through Supabase's API
+    │  JSON requests to the script's web app URL
     ▼
- Supabase (free tier)
-    ├── Auth ........ one-time email codes; refuses emails that aren't members
-    ├── Postgres .... teams, members, results, with Row Level Security
-    │                 all writes go through checked functions (supabase/schema.sql)
-    └── pg_net ...... sends emails through Brevo's API; the key is kept in Supabase Vault
- Brevo (free tier) .. delivers the emails (300/day free)
+ Google Apps Script (apps-script/Code.gs), running as the league's Google account
+    ├── checks every request: who is signed in, and are they allowed to do this?
+    ├── Google Sheet ... Settings, Teams, Members, Results, Email log
+    └── Gmail ........... sign-in codes, "please confirm" and "result confirmed" emails
 ```
 
-### Why this backend
-
-I looked at the options you suggested:
-
-- **Google Sheets / Apps Script** (the first version) was fine for a quick start. But it has no real accounts or permissions, so every check was hand-written code. Gmail also limits it to about 100 emails a day, and it gets slow as the sheet grows.
-- **DuckDB, or CSV files in GitHub** don't work for a public website with logins. The browser can't write to them safely without being handed a secret key, and anything in a public repository is public.
-- **Supabase** gives you a proper Postgres database, a built-in login system, and security rules enforced **inside the database itself**. The website can't get around them, even if someone edits the page in their browser. It scales from one league to many without changing anything, and the free tier covers a league comfortably.
+The website only ever talks to the script. The script is the only thing that reads or writes the Sheet, and the Sheet stays private to you.
 
 ### Security
 
 | Threat | What stops it |
 |---|---|
-| Someone not on the list tries to sign in | The sign-up hook refuses to create their account, so no code is ever emailed. Even if they got an account, every table is behind Row Level Security and they would see nothing. |
-| A captain edits the page to fake a result | The browser has **no** write access to any table. Results can only be saved through `submit_result` / `respond_to_result`. These check who is calling (from Supabase's signed login token), validate the score, work out the winner, and only let the winner submit and the loser confirm. |
-| Reading other people's email addresses | Members can see their own row only. The `submitted_by` column and the league settings can't be read from the website. |
-| Stolen API keys | The site only holds Supabase's **public** key, which is designed to be public. The Brevo key lives encrypted in Supabase Vault, and the database's admin key is never in the site. |
-| Script injection (XSS) | The page builds everything with `textContent` (never `innerHTML`). A strict Content Security Policy means only the site's own scripts can run and only Supabase can be contacted. The Supabase library is bundled with a pinned version in `vendor/` rather than loaded from a CDN. |
-| Email spam or abuse | Supabase rate-limits sign-in codes. Each team can log at most 10 results per 24 hours, and the same fixture can't be logged twice. |
-| Email content injection | Team names and dispute reasons are HTML-escaped in every email. |
+| Someone not on the list tries to sign in | The script only emails a code to addresses on the **Members** tab. Anyone else gets an error and no email. |
+| Guessing someone's code | Codes are 6 digits, expire after 10 minutes, and are thrown away after 5 wrong tries. Each address can get at most one code a minute and 5 an hour. |
+| Faking a sign-in | A signed-in browser holds a token signed with a secret that only the script knows (stored in Script Properties, not in the Sheet). A token that has been changed, or is over 30 days old, is refused. |
+| Removing someone | Every request re-checks the Members tab, so deleting a row locks that person out straight away. To sign *everyone* out, run `signEveryoneOut` in the script editor. |
+| A captain edits the page to fake a result | The browser can't touch the Sheet. The script validates the score, works out the winner itself, and only lets the winning captain submit and the losing captain confirm. |
+| Formula injection into the Sheet | Everything the script writes is stored as plain text, so a "dispute reason" like `=IMPORTXML(...)` can never run as a formula. |
+| Reading other people's email addresses | The website never receives anyone's email address except your own. |
+| Script injection (XSS) | The page builds everything with `textContent` (never `innerHTML`). A strict Content Security Policy means only the site's own scripts can run, and it can only contact Google's script servers. |
+| Email abuse | Each team can log at most 10 results per 24 hours, and the same fixture can't be logged twice on the same date. Sign-in codes stop before they use up the emails results need. Team names and reasons are HTML-escaped in every email. |
 
 All of this is checked by automated tests (`tests/`), which run on every push.
 
 ---
 
-## Setting it up (about 40 minutes, once)
+## Setting it up (about 15 minutes, once)
 
-You'll need two free accounts: **Brevo** (sends the emails) and **Supabase** (database and logins).
+Do this signed in to the Google account that the emails should come from, ideally a league account rather than your personal one.
 
-### 1. Brevo: email sending
+### 1. Make the spreadsheet
 
-1. Sign up at brevo.com (free plan).
-2. Go to **Senders, Domains & Dedicated IPs → Senders → Add a sender**. Use the address the emails should come from (e.g. the league's Gmail), then click the verification link Brevo emails you.
-3. Go to **SMTP & API**:
-   - **API Keys → Generate a new API key**. Copy it; it starts `xkeysib-`. You'll need it in step 2.4.
-   - On the **SMTP** tab, note the **SMTP server**, **port**, **login**, and generate an **SMTP key**. You'll need these in step 2.6.
+1. Go to [sheets.new](https://sheets.new) to make a **new, empty** Google Sheet, and name it (e.g. "League results"). Don't reuse the sheet from the first version.
+2. Click **Extensions → Apps Script**. Delete what's in `Code.gs`, paste in the whole of [`apps-script/Code.gs`](apps-script/Code.gs), and click **Save** (the disk icon).
+3. In the toolbar, choose **`setup`** from the function dropdown and click **Run**.
+4. Google asks for permission. Click **Review permissions** and choose your account. You'll see "Google hasn't verified this app": click the small **Advanced** link at the bottom left (you may need to scroll down), then **Go to … (unsafe)**, then **Allow**. "Unsafe" just means Google hasn't reviewed a script you wrote yourself.
+5. Back in the Sheet, you'll now have tabs called **Settings**, **Teams**, **Members**, **Results** and **Email log**.
 
-### 2. Supabase: database and logins
+### 2. Fill in your league
 
-1. Sign up at supabase.com, then click **New project**. Choose a region near you (e.g. London) and save the database password somewhere safe.
-2. **Create the database.** Open **SQL Editor → New query**, paste in the whole of [`supabase/schema.sql`](supabase/schema.sql), and click **Run**.
-3. **Add your league.** Open [`supabase/example-data.sql`](supabase/example-data.sql), change the league name, website address, league email, sender email, teams and members to your real ones, then paste it into a new query and click **Run**. Later you can edit teams and members in **Table Editor** like a spreadsheet.
-4. **Store the Brevo key securely.** In a new query, run this (with your key):
-   ```sql
-   select vault.create_secret('xkeysib-PASTE-YOUR-KEY', 'brevo_api_key');
-   ```
-5. **Authentication → URL Configuration.** Set **Site URL** to `https://samelgar141-netizen.github.io/Tennis-Results-Webpage/` and add the same address under **Redirect URLs**.
-6. **Authentication → Emails → SMTP Settings → Enable custom SMTP.** Enter the Brevo SMTP details from step 1.3, with the sender email you verified. Supabase's built-in email only works for testing, so this step is required.
-7. **Authentication → Emails → Templates.** Edit both **Magic Link** and **Confirm signup** so that they include the code. For example:
-   - Subject: `Your sign-in code`
-   - Body: `<p>Your sign-in code for the league site is:</p><h2>{{ .Token }}</h2><p>If you didn't ask for this, you can ignore this email.</p>`
-8. **Authentication → Hooks** (recommended). Add a **Before User Created** hook, choose **Postgres**, schema `public`, function `hook_before_user_created`. This stops sign-in codes being sent to anyone not on your list. If your dashboard doesn't offer this hook, skip it: the database still blocks non-members, they'd just receive a code that gets them nowhere.
-9. Leave **Authentication → Sign In / Providers → Email** enabled, with **Allow new users to sign up** switched on. A member's account is created the first time they sign in, and the hook makes sure only members can do that.
-10. **Project Settings → API Keys.** Copy the **Project URL** and the **publishable** key (or the legacy **anon** key). **Do not** copy the `service_role` / secret key.
+- **Settings:**
+  - League name.
+  - Current season (e.g. `2026`).
+  - Site link: `https://samelgar141-netizen.github.io/Tennis-Results-Webpage/`
+  - League emails: who is told when a result is confirmed or disputed (comma separated).
+  - Optionally, a reply-to address.
+- **Teams:** one row per team.
+  - **Team ID:** a short, lowercase code with no spaces, like `sutton`. Don't change it once the team has results.
+  - **Team name:** e.g. `Sutton Tennis Club`.
+  - **Division:** e.g. `Division 1`. Teams only play others in the same division.
+  - **Active:** ticked. Untick it to hide a team from the opponent list.
+- **Members:** everyone who may sign in.
+  - **Email**, and **Name**.
+  - **Role:** `captain` logs and confirms results; `viewer` only sees results; `admin` is the same as captain.
+  - **Team ID:** required for captains.
 
-### 3. The website
+Optional: in the script editor, run **`sendTestEmail`** to check that email works. It sends a test email to you.
 
-1. Put the two values from step 2.10 into [`js/config.js`](js/config.js) (or send them to me and I'll do it). Both are safe to publish.
-2. GitHub Pages already serves the `main` branch, so once this is merged the site is live at the Site URL above.
+### 3. Put the script online
+
+1. In the script editor, click **Deploy → New deployment**. Click the cog next to "Select type" and choose **Web app**.
+2. Set **Execute as: Me** and **Who has access: Anyone**. It must be "Anyone", not "Anyone with a Google account". Members don't need Google accounts, and the script does its own sign-in checks.
+3. Click **Deploy** and copy the **Web app URL**. It ends in `/exec`.
+4. Paste it into [`js/config.js`](js/config.js) as `appsScriptUrl`, or send it to me and I'll do it. It's safe to publish. Once that change is on the `main` branch, the site is live.
 
 ### 4. Test it
 
-Add yourself as captain of two teams' worth of addresses. Gmail ignores anything after a `+`, so `you+teama@gmail.com` and `you+teamb@gmail.com` both arrive in your inbox. Then:
+Add yourself as captain of two teams. Gmail ignores anything after a `+`, so `you+teama@gmail.com` and `you+teamb@gmail.com` both arrive in your inbox. Then:
 
 1. Sign in as team A and log a win against team B.
 2. Check that team B's inbox gets a "Please confirm" email.
 3. Sign in as team B, go to **Confirmations**, and click **Confirm result**.
-4. Check that the league address gets "Result confirmed" and the table updates.
+4. Check that the league address gets "Result confirmed", and that the table updates.
+
+### If you change the script later
+
+Paste in the new `Code.gs` and save. Then go to **Deploy → Manage deployments**, click the pencil, set **Version: New version**, and click **Deploy**. The web app URL stays the same, so the website doesn't need changing.
 
 ---
 
 ## Running the league
 
-All of this is done in the Supabase dashboard; no code needed.
+Everything is done in the Google Sheet; no code needed.
 
-- **Add or remove people:** edit the **Table Editor → members** table. Removing a row locks that person out straight away. Roles:
-  - `captain` (needs a `team_id`): logs wins and confirms results for that team;
-  - `viewer`: sees results only;
-  - `admin`: can also see the members list. Give an admin a `team_id` too if they also captain.
-- **Teams:** edit **teams**. Don't change a team's `id` once it has results; renaming is fine. Set `active` to false to hide a team from the opponent list.
-- **Disputes:** in **results**, either:
-  - fix the `sets` / `winner_team_id` and set `status` to `confirmed`; or
-  - set `status` to `void` so the winning captain can log it again.
-- **New season:** in **league_settings**, change `current_season` (e.g. `2028`). Old seasons stay viewable from the season picker.
-- **Did an email go out?** Run `select * from email_log order by id desc limit 20;` in the SQL Editor. For Brevo's reply, run `select * from net._http_response order by created desc limit 20;`. A result is always saved even if an email fails.
+- **People:** add or delete rows on **Members**. Changes take effect on the member's next click.
+- **Teams:** edit **Teams**. Renaming is fine; changing a Team ID isn't, once it has results.
+- **Disputes:** on **Results**, either:
+  - correct the **Score** (home team first, e.g. `6-4, 3-6, 10-8`) and set **Status** to `confirmed`; the winner follows the score; or
+  - set **Status** to `void` so the winning captain can log it again.
+- **New season:** change **Current season** on **Settings**. Old seasons stay viewable from the season picker on the site.
+- **Did an email go out?** See the **Email log** tab. A result is always saved, even if an email fails.
+- **Who did what:** every result row records who submitted and who responded, and when.
 
-### Costs and limits
+Keep the Sheet private: it holds members' email addresses. Anyone you share it with as an editor can change results, so only share it with league organisers.
 
-- **Supabase free tier:** 500 MB of database (a league uses well under 1 MB a season) and 50,000 monthly users. Free projects **pause after a week with no activity**. Out of season, open the dashboard and click **Restore**; nothing is lost. The Pro plan ($25/month) never pauses.
-- **Brevo free tier:** 300 emails a day.
+### Limits
+
+- **Emails:** a normal Gmail account can send to about **100 recipients a day** (Google Workspace accounts: 1,500). A result uses 1–2 to ask for confirmation and 2–4 when it's confirmed. A sign-in uses 1, but people stay signed in for 30 days. That's plenty for a club league. If the quota does run out, results are still saved and the Email log says what wasn't sent.
+- **Speed:** each action takes a second or two, because Apps Script starts up for every request.
+- **Size:** comfortable for thousands of results. If the league ever outgrows it, only `js/api/appsscript.js` needs replacing (see below).
 
 ---
 
@@ -123,14 +126,14 @@ All of this is done in the Supabase dashboard; no code needed.
 No build step: plain HTML, CSS and JavaScript modules.
 
 ```
-index.html            page shell and Content Security Policy
-css/styles.css        all styling (light and dark)
-js/app.js             screens: sign in, results, log a win, confirmations
-js/api/supabase.js    real backend      js/api/demo.js   demo backend (same interface)
-js/scoring.js         score rules (mirrors score_winner in schema.sql)
-js/standings.js       league table
-supabase/schema.sql   tables, security rules, functions, emails
-tests/                database, browser and integration tests (see tests/README.md)
+index.html              page shell and Content Security Policy
+css/styles.css          all styling (light and dark)
+js/app.js               screens: sign in, results, log a win, confirmations
+js/api/appsscript.js    real backend        js/api/demo.js   demo backend (same interface)
+js/scoring.js           score rules (mirrors scoreWinner in Code.gs)
+js/standings.js         league table
+apps-script/Code.gs     the server: sign-in, rules, Sheet access, emails
+tests/                  server, browser and integration tests (see tests/README.md)
 ```
 
-To swap backends later, write another `js/api/*.js` with the same functions.
+To swap backends later (for example to a hosted database), write another `js/api/*.js` with the same functions.

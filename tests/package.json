@@ -3,12 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:db": "node --test db/*.test.mjs",
+    "test:server": "node --test server/*.test.mjs",
     "test:e2e": "node --test e2e/*.test.mjs",
     "test:integration": "node --test integration/*.test.mjs"
   },
   "devDependencies": {
-    "pg": "^8.16.0",
     "playwright": "^1.56.1"
   }
 }

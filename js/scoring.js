@@ -1,7 +1,7 @@
 // League scoring rules: two sets, then a championship tiebreak at one set all
-// (first to 10 points, 2 clear). The database (supabase/schema.sql,
-// score_winner) enforces exactly the same rules; this copy gives instant
-// feedback in the form. tests/db/schema.test.mjs checks they agree.
+// (first to 10 points, 2 clear). The server (apps-script/Code.gs, scoreWinner)
+// enforces exactly the same rules; this copy gives instant feedback in the
+// form. tests/server/code.test.mjs checks they agree.
 
 const SET_SCORES = ['6-0', '6-1', '6-2', '6-3', '6-4', '7-5', '7-6'];
 

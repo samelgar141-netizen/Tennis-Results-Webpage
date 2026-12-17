@@ -1,6 +1,6 @@
-// Demo backend: same interface as api/supabase.js, but everything lives in
+// Demo backend: same interface as api/appsscript.js, but everything lives in
 // this browser (localStorage) and "emails" go to a demo inbox. It mirrors the
-// rules in supabase/schema.sql so the site can be tried without a server.
+// rules in apps-script/Code.gs so the site can be tried without a server.
 import { validateScore } from '../scoring.js';
 
 const KEY = 'tennis-demo-v2';

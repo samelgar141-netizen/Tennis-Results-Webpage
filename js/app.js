@@ -1,11 +1,11 @@
 import { config } from './config.js';
-import { createSupabaseApi } from './api/supabase.js';
+import { createAppsScriptApi } from './api/appsscript.js';
 import { createDemoApi } from './api/demo.js';
 import { h, icon, formatDate, todayIso, initials, toast, busy } from './dom.js';
 import { validateScore, isValidSet } from './scoring.js';
 import { computeStandings } from './standings.js';
 
-const api = config.supabaseUrl && config.supabaseKey ? createSupabaseApi(config) : createDemoApi();
+const api = config.appsScriptUrl ? createAppsScriptApi(config) : createDemoApi();
 const root = document.getElementById('app');
 
 const state = {
@@ -550,7 +550,7 @@ function confirmCard(r) {
 
 async function boot() {
   root.replaceChildren(h('div', { class: 'loading' }, h('span', { class: 'spinner' }), 'Loading…'));
-  // Supabase asks that its auth callback doesn't call Supabase itself, so defer.
+  // Handle sign-in changes after the current call has finished.
   api.onAuthChange((event) => setTimeout(async () => {
     if (event === 'SIGNED_OUT') {
       // Only redraw if the app was showing; otherwise keep any message on the sign-in page.
@@ -558,7 +558,7 @@ async function boot() {
       resetState();
       if (wasSignedIn) { history.replaceState(null, '', location.pathname); renderSignIn(); }
     }
-    // A magic link (rather than a code) signs in via the URL.
+    // Signed in some other way than the form below (e.g. another tab).
     if (event === 'SIGNED_IN' && !state.profile && !memberLoad) {
       try { if (await loadMember()) go('#/results'); else renderSignIn(); } catch (e) { toast(e.message, 'error'); }
     }

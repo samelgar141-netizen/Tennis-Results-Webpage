@@ -10,18 +10,6 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
-    env:
-      PGHOST: localhost
-      PGPORT: '5432'
-      PGUSER: postgres
     defaults:
       run:
         working-directory: tests
@@ -32,18 +20,14 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - name: Install PostgREST
-        run: |
-          curl -sSL https://github.com/PostgREST/postgrest/releases/download/v12.2.3/postgrest-v12.2.3-linux-static-x64.tar.xz | tar xJ -C "$RUNNER_TEMP"
-          echo "POSTGREST_BIN=$RUNNER_TEMP/postgrest" >> "$GITHUB_ENV"
 
-      - name: Database security tests
-        run: npm run test:db
+      - name: Apps Script backend tests
+        run: npm run test:server
 
       - name: Website tests (demo mode)
         run: |
           (cd .. && python3 -m http.server 8123 >/dev/null 2>&1 &)
           npm run test:e2e
 
-      - name: Website + database integration tests
+      - name: Website + Apps Script integration tests
         run: npm run test:integration

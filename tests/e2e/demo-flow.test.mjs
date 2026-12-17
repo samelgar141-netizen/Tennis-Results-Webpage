@@ -1,4 +1,4 @@
-// End-to-end test of the website in demo mode (no Supabase needed).
+// End-to-end test of the website in demo mode (no backend needed).
 //   python3 -m http.server 8123 &   then   node --test tests/e2e/
 // Set PLAYWRIGHT to the playwright module path if it isn't installed locally.
 import { test, before, after } from 'node:test';

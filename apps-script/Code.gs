@@ -1,0 +1,731 @@
+/** @OnlyCurrentDoc */
+
+/**
+ * Tennis league: Google Apps Script backend for the website on GitHub Pages.
+ *
+ * The Google Sheet this script belongs to is the database:
+ *   Settings   league name, current season, site link, league email addresses
+ *   Teams      Team ID | Team name | Division | Active
+ *   Members    Email | Name | Role (captain / viewer / admin) | Team ID
+ *   Results    one row per logged match (written by this script)
+ *   Email log  every email this script sends, or why it could not
+ *
+ * The website talks to this script with JSON POSTs:
+ *   { action, token?, ...params }  ->  { ok: true, data } | { ok: false, error, code? }
+ *
+ * Who may do what is decided here, never in the browser:
+ *   - Only emails on the Members tab can get a sign-in code, and the code is
+ *     emailed to that address, so having the code proves the email is theirs.
+ *   - A signed-in browser holds a token signed with a secret that only this
+ *     script knows (Script Properties). Every request re-checks the Members
+ *     tab, so removing someone there locks them out straight away.
+ *   - Only the winning captain can log a result; only the losing captain can
+ *     confirm or dispute it.
+ *
+ * Deploy: Deploy > New deployment > Web app, Execute as: Me, Who has access: Anyone.
+ * After changing this file: Deploy > Manage deployments > Edit > Version: New version.
+ */
+
+var SESSION_DAYS = 30;
+var CODE_MINUTES = 10;
+var CODE_MAX_ATTEMPTS = 5;
+var CODE_RESEND_SECONDS = 60;
+var CODES_PER_HOUR = 5;
+var RESULTS_PER_DAY = 10;
+var EMAILS_KEPT_FOR_RESULTS = 15; // stop sending sign-in codes when Gmail's daily quota gets this low
+
+var TABS = {
+  Settings: ['Setting', 'Value', 'Notes'],
+  Teams: ['Team ID', 'Team name', 'Division', 'Active'],
+  Members: ['Email', 'Name', 'Role', 'Team ID'],
+  Results: ['Result ID', 'Season', 'Division', 'Match date', 'Home team', 'Away team', 'Winner',
+            'Score (home first)', 'Status', 'Submitted by', 'Submitted at', 'Responded by',
+            'Responded at', 'Dispute reason'],
+  'Email log': ['Time', 'Kind', 'To', 'Subject', 'Result ID', 'Outcome']
+};
+var STATUSES = ['pending', 'confirmed', 'disputed', 'void'];
+var ROLES = ['captain', 'viewer', 'admin'];
+
+function UserError(message, code) {
+  this.message = message;
+  this.code = code || null;
+}
+
+function fail_(message, code) { throw new UserError(message, code); }
+
+// ---------------------------------------------------------------------------
+// Entry points
+// ---------------------------------------------------------------------------
+
+function doGet() {
+  return json_({ ok: true, data: { service: 'tennis-league', status: 'running' } });
+}
+
+function doPost(e) {
+  try {
+    var body;
+    try { body = JSON.parse((e && e.postData && e.postData.contents) || '{}'); }
+    catch (err) { fail_('Bad request.'); }
+    var action = ACTIONS[body.action];
+    if (!action || !Object.prototype.hasOwnProperty.call(ACTIONS, body.action)) fail_('Unknown action.');
+    var member = action.signedIn ? requireMember_(body.token) : null;
+    return json_({ ok: true, data: action.run(body, member) });
+  } catch (err) {
+    if (err instanceof UserError) return json_({ ok: false, error: err.message, code: err.code });
+    console.error(err && err.stack ? err.stack : err);
+    return json_({ ok: false, error: 'Something went wrong on the league server. Please try again.' });
+  }
+}
+
+var ACTIONS = {
+  sendCode: { run: sendCode_ },
+  verifyCode: { run: verifyCode_ },
+  getProfile: { run: getProfile_ },
+  getLeague: { run: getLeague_, signedIn: true },
+  listTeams: { run: listTeams_, signedIn: true },
+  listResults: { run: listResults_, signedIn: true },
+  submitResult: { run: submitResult_, signedIn: true },
+  respond: { run: respond_, signedIn: true }
+};
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// ---------------------------------------------------------------------------
+// Sign in: a 6-digit code emailed to addresses on the Members tab
+// ---------------------------------------------------------------------------
+
+function normEmail_(v) { return String(v || '').trim().toLowerCase(); }
+
+function sendCode_(body) {
+  var email = normEmail_(body.email);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) fail_('Please enter a valid email address.');
+  var member = findMember_(email);
+  if (!member) fail_("That email isn't on the league's members list. Ask the league organiser to add you.", 'not_member');
+
+  var cache = CacheService.getScriptCache();
+  var key = hash_(email);
+  return withLock_(function () {
+    if (cache.get('resend:' + key)) fail_('A code was sent less than a minute ago. Please check your email (and junk folder).');
+    var sent = Number(cache.get('hourly:' + key) || 0);
+    if (sent >= CODES_PER_HOUR) fail_('Too many codes requested. Please wait an hour and try again.');
+    if (MailApp.getRemainingDailyQuota() <= EMAILS_KEPT_FOR_RESULTS) {
+      fail_("The league has used today's email allowance. Please try again tomorrow.");
+    }
+
+    var code = randomDigits_(6);
+    var settings = getSettings_();
+    var html = emailShell_(settings, 'Your sign-in code',
+      '<p style="margin:0 0 16px">Use this code to sign in to the league site. It expires in ' + CODE_MINUTES + ' minutes.</p>' +
+      '<p style="font-size:32px;font-weight:bold;letter-spacing:.3em;margin:0 0 16px">' + code + '</p>',
+      "If you didn't ask for this code you can ignore this email.");
+    if (!sendEmail_('sign_in_code', [email], code + ' is your ' + settings.leagueName + ' sign-in code', html, '')) {
+      fail_("We couldn't send the email. Please try again in a few minutes.");
+    }
+    cache.put('code:' + key, JSON.stringify({ hash: hash_(email + ':' + code), attempts: 0 }), CODE_MINUTES * 60);
+    cache.put('resend:' + key, '1', CODE_RESEND_SECONDS);
+    cache.put('hourly:' + key, String(sent + 1), 3600);
+    return true;
+  });
+}
+
+function verifyCode_(body) {
+  var email = normEmail_(body.email);
+  var code = String(body.code || '').replace(/\s/g, '');
+  var cache = CacheService.getScriptCache();
+  var key = 'code:' + hash_(email);
+  var wrong = 'That code is wrong or has expired. Check the latest email, or send a new code.';
+  return withLock_(function () {
+    var stored = cache.get(key);
+    if (!stored) fail_(wrong);
+    stored = JSON.parse(stored);
+    if (!/^\d{6}$/.test(code) || !safeEqual_(stored.hash, hash_(email + ':' + code))) {
+      stored.attempts += 1;
+      if (stored.attempts >= CODE_MAX_ATTEMPTS) cache.remove(key);
+      else cache.put(key, JSON.stringify(stored), CODE_MINUTES * 60);
+      fail_(stored.attempts >= CODE_MAX_ATTEMPTS ? 'Too many wrong codes. Please send yourself a new code.' : wrong);
+    }
+    cache.remove(key);
+    if (!findMember_(email)) fail_("That email isn't on the league's members list. Ask the league organiser to add you.", 'not_member');
+    var expires = Date.now() + SESSION_DAYS * 864e5;
+    return { token: makeToken_(email, expires), email: email, expires: expires };
+  });
+}
+
+// Token: base64url(payload) + "." + base64url(HMAC-SHA256(payload, secret))
+function makeToken_(email, expires) {
+  var payload = Utilities.base64EncodeWebSafe(JSON.stringify({ e: email, x: expires }), Utilities.Charset.UTF_8).replace(/=+$/, '');
+  return payload + '.' + sign_(payload);
+}
+
+function sign_(text) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(text, secret_())).replace(/=+$/, '');
+}
+
+function readToken_(token) {
+  var parts = String(token || '').split('.');
+  if (parts.length !== 2 || !parts[0] || !safeEqual_(parts[1], sign_(parts[0]))) return null;
+  try {
+    var bytes = Utilities.base64DecodeWebSafe(parts[0] + '==='.slice((parts[0].length + 3) % 4));
+    var data = JSON.parse(Utilities.newBlob(bytes).getDataAsString('UTF-8'));
+    if (typeof data.e !== 'string' || typeof data.x !== 'number' || data.x < Date.now()) return null;
+    return normEmail_(data.e);
+  } catch (err) {
+    return null;
+  }
+}
+
+function requireMember_(token) {
+  var email = readToken_(token);
+  if (!email) fail_('Your sign-in has expired. Please sign in again.', 'auth');
+  var member = findMember_(email);
+  if (!member) fail_("That email isn't on the league's members list. Ask the league organiser to add you.", 'auth');
+  return member;
+}
+
+function secret_() {
+  var props = PropertiesService.getScriptProperties();
+  var s = props.getProperty('SESSION_SECRET');
+  if (!s) {
+    s = Utilities.getUuid() + Utilities.getUuid();
+    props.setProperty('SESSION_SECRET', s);
+  }
+  return s;
+}
+
+function hash_(text) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text, Utilities.Charset.UTF_8);
+  return bytes.map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
+}
+
+function safeEqual_(a, b) {
+  a = String(a); b = String(b);
+  if (a.length !== b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// Apps Script has no crypto random API; getUuid() is backed by a secure generator.
+function randomDigits_(n) {
+  var out = '';
+  while (out.length < n) {
+    var hex = Utilities.getUuid().replace(/-/g, '');
+    hex = hex.slice(0, 12) + hex.slice(13, 16) + hex.slice(17); // skip the UUID's fixed version/variant digits
+    for (var i = 0; i + 4 <= hex.length && out.length < n; i += 4) {
+      var v = parseInt(hex.slice(i, i + 4), 16);
+      if (v < 60000) out += String(v % 10); // drop values that would bias the digits
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Reading the Sheet
+// ---------------------------------------------------------------------------
+
+function sheet_(name) {
+  var sh = SpreadsheetApp.getActive().getSheetByName(name);
+  if (!sh) fail_('The league spreadsheet is missing its "' + name + '" tab. Ask the organiser to run setup.');
+  return sh;
+}
+
+// Rows as objects keyed by header, so the organiser can add columns of their own.
+function readTab_(name) {
+  var values = sheet_(name).getDataRange().getValues();
+  var headers = values.shift().map(function (h) { return String(h).trim(); });
+  return values.map(function (row, i) {
+    var obj = { _row: i + 2 };
+    headers.forEach(function (h, c) { if (h) obj[h] = row[c]; });
+    return obj;
+  }).filter(function (o) {
+    return Object.keys(o).some(function (k) { return k !== '_row' && String(o[k]).trim() !== ''; });
+  });
+}
+
+function text_(v) { return String(v === null || v === undefined ? '' : v).trim(); }
+
+function truthy_(v) {
+  if (v === true) return true;
+  return /^(true|yes|y|1|active)$/i.test(text_(v));
+}
+
+function isoDate_(v) {
+  if (Object.prototype.toString.call(v) === '[object Date]') {
+    return Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  }
+  return text_(v);
+}
+
+function isoTime_(v) {
+  if (Object.prototype.toString.call(v) === '[object Date]') return v.toISOString();
+  return text_(v) || null;
+}
+
+function getSettings_() {
+  var map = {};
+  readTab_('Settings').forEach(function (r) { map[text_(r.Setting).toLowerCase()] = r.Value; });
+  var season = text_(map['current season']) || String(new Date().getFullYear());
+  return {
+    leagueName: text_(map['league name']) || 'Tennis League',
+    currentSeason: season,
+    siteUrl: text_(map['site link']),
+    leagueEmails: text_(map['league emails']).split(/[,;\s]+/).map(normEmail_).filter(Boolean),
+    replyTo: normEmail_(map['reply-to email'])
+  };
+}
+
+function getTeams_() {
+  return readTab_('Teams').map(function (r) {
+    return { id: text_(r['Team ID']), name: text_(r['Team name']), division: text_(r.Division), active: truthy_(r.Active) };
+  }).filter(function (t) { return t.id; });
+}
+
+function getMembers_() {
+  return readTab_('Members').map(function (r) {
+    return { email: normEmail_(r.Email), fullName: text_(r.Name), role: text_(r.Role).toLowerCase() || 'viewer', teamId: text_(r['Team ID']) || null };
+  }).filter(function (m) { return m.email; });
+}
+
+function findMember_(email) {
+  email = normEmail_(email);
+  var found = getMembers_().filter(function (m) { return m.email === email; })[0];
+  return found || null;
+}
+
+function getResults_() {
+  return readTab_('Results').map(function (r) {
+    var sets = parseScore_(text_(r['Score (home first)']));
+    var home = text_(r['Home team']), away = text_(r['Away team']);
+    var winner = text_(r.Winner);
+    // If the organiser corrects a score in the Sheet, the winner follows it.
+    try { if (sets) winner = scoreWinner(sets) === 'home' ? home : away; } catch (err) { /* keep the stored winner */ }
+    return {
+      _row: r._row,
+      id: text_(r['Result ID']),
+      season: text_(r.Season),
+      division: text_(r.Division),
+      matchDate: isoDate_(r['Match date']),
+      homeTeamId: home,
+      awayTeamId: away,
+      winnerTeamId: winner,
+      sets: sets || [],
+      status: text_(r.Status).toLowerCase() || 'pending',
+      submittedBy: normEmail_(r['Submitted by']),
+      submittedAt: isoTime_(r['Submitted at']),
+      respondedBy: normEmail_(r['Responded by']),
+      respondedAt: isoTime_(r['Responded at']),
+      disputeReason: text_(r['Dispute reason']) || null
+    };
+  }).filter(function (r) { return r.id; });
+}
+
+// Only what the website shows: no email addresses.
+function publicResult_(r) {
+  return {
+    id: r.id, season: r.season, division: r.division, matchDate: r.matchDate,
+    homeTeamId: r.homeTeamId, awayTeamId: r.awayTeamId, winnerTeamId: r.winnerTeamId,
+    sets: r.sets, status: r.status, submittedAt: r.submittedAt, respondedAt: r.respondedAt,
+    disputeReason: r.disputeReason
+  };
+}
+
+// ---------------------------------------------------------------------------
+// What the website calls
+// ---------------------------------------------------------------------------
+
+function getProfile_(body) {
+  var email = readToken_(body.token);
+  if (!email) fail_('Your sign-in has expired. Please sign in again.', 'auth');
+  var m = findMember_(email);
+  if (!m) return null;
+  var team = m.teamId ? getTeams_().filter(function (t) { return t.id === m.teamId; })[0] : null;
+  return { email: m.email, fullName: m.fullName, role: m.role, teamId: m.teamId,
+           teamName: team ? team.name : null, division: team ? team.division : null };
+}
+
+function getLeague_() {
+  var s = getSettings_();
+  var seasons = {};
+  seasons[s.currentSeason] = true;
+  getResults_().forEach(function (r) { if (r.season) seasons[r.season] = true; });
+  return { name: s.leagueName, currentSeason: s.currentSeason, seasons: Object.keys(seasons).sort().reverse() };
+}
+
+function listTeams_() {
+  return getTeams_().sort(function (a, b) { return a.name.localeCompare(b.name); });
+}
+
+function listResults_(body) {
+  var season = text_(body.season);
+  return getResults_()
+    .filter(function (r) { return r.season === season && r.status !== 'void'; })
+    .sort(function (a, b) {
+      return b.matchDate.localeCompare(a.matchDate) || String(b.submittedAt).localeCompare(String(a.submittedAt));
+    })
+    .map(publicResult_);
+}
+
+function submitResult_(body, me) {
+  if (!me.teamId || (me.role !== 'captain' && me.role !== 'admin')) fail_('Only team captains can log results.');
+  var venue = body.venue;
+  if (venue !== 'home' && venue !== 'away') fail_('Please choose home or away.');
+
+  var teams = getTeams_();
+  var byId = function (id) { return teams.filter(function (t) { return t.id === id; })[0]; };
+  var mine = byId(me.teamId);
+  if (!mine) fail_('Your team (' + me.teamId + ') is not on the Teams tab. Ask the league organiser to fix it.');
+  var opp = byId(text_(body.opponentId));
+  if (!opp || !opp.active) fail_('Please choose a valid opponent.');
+  if (opp.id === mine.id) fail_("You can't play against your own team.");
+  if (opp.division !== mine.division) fail_(opp.name + ' is in a different division.');
+
+  var matchDate = text_(body.matchDate);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(matchDate) || matchDate > dayOffset_(1) || matchDate < dayOffset_(-366)) {
+    fail_('Please enter the date the match was played.');
+  }
+
+  var home = venue === 'home' ? mine.id : opp.id;
+  var away = venue === 'home' ? opp.id : mine.id;
+  var sets;
+  try {
+    sets = (body.sets || []).map(function (s) { return [s[0], s[1]]; });
+  } catch (err) { fail_('Please enter scores for sets 1 and 2.'); }
+  var winner = scoreWinner(sets) === 'home' ? home : away;
+  if (winner !== mine.id) {
+    fail_('That score is a win for ' + opp.name + ". The winning captain logs the result, and you'll be asked to confirm it.");
+  }
+
+  var settings = getSettings_();
+  var result = withLock_(function () {
+    var all = getResults_();
+    var dayAgo = new Date(Date.now() - 864e5).toISOString();
+    var recent = all.filter(function (r) { return r.winnerTeamId === mine.id && r.submittedAt && r.submittedAt > dayAgo; });
+    if (recent.length >= RESULTS_PER_DAY) {
+      fail_('Your team has logged ' + RESULTS_PER_DAY + ' results in the last 24 hours. Please contact the league if you need to log more.');
+    }
+    var pair = [home, away].sort().join('|');
+    var clash = all.some(function (r) {
+      return r.season === settings.currentSeason && r.matchDate === matchDate &&
+        [r.homeTeamId, r.awayTeamId].sort().join('|') === pair && (r.status === 'pending' || r.status === 'confirmed');
+    });
+    if (clash) fail_('A result for ' + byId(home).name + ' v ' + byId(away).name + ' on that date has already been logged.');
+
+    var r = {
+      id: Utilities.getUuid(), season: settings.currentSeason, division: mine.division, matchDate: matchDate,
+      homeTeamId: home, awayTeamId: away, winnerTeamId: winner, sets: sets, status: 'pending',
+      submittedBy: me.email, submittedAt: new Date().toISOString(), respondedBy: '', respondedAt: '', disputeReason: ''
+    };
+    appendRow_('Results', {
+      'Result ID': r.id, 'Season': r.season, 'Division': r.division, 'Match date': r.matchDate,
+      'Home team': r.homeTeamId, 'Away team': r.awayTeamId, 'Winner': r.winnerTeamId,
+      'Score (home first)': scoreText_(r.sets), 'Status': r.status, 'Submitted by': r.submittedBy,
+      'Submitted at': r.submittedAt
+    });
+    return r;
+  });
+
+  var captains = getMembers_().filter(function (m) { return m.teamId === opp.id && (m.role === 'captain' || m.role === 'admin'); });
+  sendEmail_('confirm_request', captains.map(function (m) { return m.email; }),
+    'Please confirm: ' + mine.name + ' beat ' + opp.name,
+    resultEmail_(settings, teams, result, 'Please confirm this result',
+      mine.name + ' have logged a win against your team. Please sign in to the league site to confirm it, or dispute it if something is wrong.',
+      'The result is not added to the league table until you confirm it.'),
+    result.id);
+  return result.id;
+}
+
+function respond_(body, me) {
+  var decision = body.decision;
+  if (decision !== 'confirm' && decision !== 'dispute') fail_('Please choose confirm or dispute.');
+  var reason = text_(body.reason).slice(0, 1000);
+  if (decision === 'dispute' && !reason) fail_('Please say what is wrong with the result.');
+
+  var result = withLock_(function () {
+    var r = getResults_().filter(function (x) { return x.id === text_(body.resultId); })[0];
+    if (!r) fail_('Result not found.');
+    var loser = r.winnerTeamId === r.homeTeamId ? r.awayTeamId : r.homeTeamId;
+    if (me.teamId !== loser || (me.role !== 'captain' && me.role !== 'admin')) {
+      fail_("Only the losing team's captain can confirm this result.");
+    }
+    if (r.status !== 'pending') fail_('This result has already been ' + r.status + '.');
+    r.status = decision === 'confirm' ? 'confirmed' : 'disputed';
+    r.respondedBy = me.email;
+    r.respondedAt = new Date().toISOString();
+    r.disputeReason = decision === 'dispute' ? reason : null;
+    updateRow_('Results', r._row, {
+      'Status': r.status, 'Responded by': r.respondedBy, 'Responded at': r.respondedAt,
+      'Dispute reason': r.disputeReason || ''
+    });
+    r.loser = loser;
+    return r;
+  });
+
+  var settings = getSettings_();
+  var teams = getTeams_();
+  var name = function (id) { var t = teams.filter(function (x) { return x.id === id; })[0]; return t ? t.name : id; };
+  var winnerName = name(result.winnerTeamId), loserName = name(result.loser);
+  var confirmed = result.status === 'confirmed';
+
+  sendEmail_('result_' + result.status, settings.leagueEmails,
+    'Result ' + result.status + ': ' + winnerName + ' beat ' + loserName,
+    resultEmail_(settings, teams, result, confirmed ? 'Result confirmed' : 'Result disputed',
+      confirmed ? loserName + ' have confirmed this result. It now counts in the league table.'
+                : loserName + ' have disputed this result. It will not count until the league resolves it.',
+      'Sent to the league contact address.'),
+    result.id);
+  var winners = getMembers_().filter(function (m) {
+    return m.teamId === result.winnerTeamId && (m.role === 'captain' || m.role === 'admin');
+  });
+  sendEmail_('result_' + result.status + '_winner', winners.map(function (m) { return m.email; }),
+    'Your result was ' + result.status + ': ' + winnerName + ' v ' + loserName,
+    resultEmail_(settings, teams, result, confirmed ? 'Your result is confirmed' : 'Your result was disputed',
+      confirmed ? loserName + ' confirmed your result. It now counts in the league table.'
+                : loserName + ' disputed your result. The league has been told and will be in touch.',
+      'You logged this result.'),
+    result.id);
+  return result.status;
+}
+
+function dayOffset_(days) {
+  return Utilities.formatDate(new Date(Date.now() + days * 864e5), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+}
+
+function withLock_(fn) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) fail_('The league site is busy. Please try again in a moment.');
+  try {
+    var out = fn();
+    SpreadsheetApp.flush();
+    return out;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Writing the Sheet
+// ---------------------------------------------------------------------------
+
+// A leading apostrophe stores the value as plain text, so nothing typed on the
+// website can become a formula, and scores like "6-4" don't turn into dates.
+function cell_(v) {
+  var s = String(v === null || v === undefined ? '' : v);
+  return s ? "'" + s : '';
+}
+
+function headersOf_(sh) {
+  return sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) { return String(h).trim(); });
+}
+
+function appendRow_(tab, values) {
+  var sh = sheet_(tab);
+  var headers = headersOf_(sh);
+  sh.appendRow(headers.map(function (h) { return h in values ? cell_(values[h]) : ''; }));
+}
+
+function updateRow_(tab, row, values) {
+  var sh = sheet_(tab);
+  var headers = headersOf_(sh);
+  Object.keys(values).forEach(function (h) {
+    var col = headers.indexOf(h);
+    if (col >= 0) sh.getRange(row, col + 1).setValue(cell_(values[h]));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Score rules: two sets, then a championship tiebreak at one set all
+// (first to 10 points, 2 clear). Same rules as js/scoring.js on the website;
+// tests/server checks the two agree.
+// ---------------------------------------------------------------------------
+
+function isValidSet_(h, a) {
+  var hi = Math.max(h, a), lo = Math.min(h, a);
+  return (hi === 6 && lo <= 4) || (hi === 7 && (lo === 5 || lo === 6));
+}
+
+function isValidTiebreak_(h, a) {
+  var hi = Math.max(h, a), lo = Math.min(h, a);
+  return hi >= 10 && hi - lo >= 2 && (hi === 10 || hi - lo === 2);
+}
+
+// sets: [[home, away], ...] -> 'home' | 'away', or a readable error
+function scoreWinner(sets) {
+  if (!Array.isArray(sets) || sets.length < 2 || sets.length > 3) fail_('Please enter scores for sets 1 and 2.');
+  sets.forEach(function (s) {
+    if (!Array.isArray(s) || s.length !== 2 || !s.every(function (n) { return typeof n === 'number' && n % 1 === 0 && n >= 0 && n <= 99; })) {
+      fail_('Scores must be whole numbers.');
+    }
+  });
+  for (var i = 0; i < 2; i++) {
+    if (!isValidSet_(sets[i][0], sets[i][1])) {
+      fail_('Set ' + (i + 1) + ' score ' + sets[i][0] + '-' + sets[i][1] + " isn't valid (e.g. 6-4, 7-5 or 7-6).");
+    }
+  }
+  var homeSets = (sets[0][0] > sets[0][1] ? 1 : 0) + (sets[1][0] > sets[1][1] ? 1 : 0);
+  if (homeSets !== 1) {
+    if (sets.length === 3) fail_('No championship tiebreak is played after a straight-sets win.');
+    return homeSets === 2 ? 'home' : 'away';
+  }
+  if (sets.length !== 3) fail_('At one set all, please enter the championship tiebreak score.');
+  var h = sets[2][0], a = sets[2][1];
+  if (!isValidTiebreak_(h, a)) {
+    fail_('Championship tiebreak ' + h + '-' + a + " isn't valid: first to 10, 2 points clear (e.g. 10-8, 12-10).");
+  }
+  return h > a ? 'home' : 'away';
+}
+
+// [[6,4],[3,6],[10,8]] <-> "6-4, 3-6, 10-8"
+function scoreText_(sets) {
+  return sets.map(function (s) { return s[0] + '-' + s[1]; }).join(', ');
+}
+
+function parseScore_(text) {
+  if (!text) return null;
+  var parts = text.replace(/[\[\]]/g, '').split(/\s*,\s*|\s+/).filter(Boolean);
+  var sets = parts.map(function (p) {
+    var m = /^(\d{1,2})\s*[-–]\s*(\d{1,2})$/.exec(p);
+    return m ? [Number(m[1]), Number(m[2])] : null;
+  });
+  return sets.length && sets.every(Boolean) ? sets : null;
+}
+
+// ---------------------------------------------------------------------------
+// Email (sent from the Google account that deployed this script)
+// ---------------------------------------------------------------------------
+
+function esc_(t) {
+  return String(t === null || t === undefined ? '' : t)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function emailShell_(settings, heading, innerHtml, footer) {
+  return '<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;color:#16241d">' +
+    '<div style="background:#0f3d2e;color:#fff;padding:18px 24px;border-radius:12px 12px 0 0">' +
+    '<div style="font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#d9f24a">' + esc_(settings.leagueName) + '</div>' +
+    '<div style="font-size:22px;font-weight:bold;margin-top:4px">' + esc_(heading) + '</div></div>' +
+    '<div style="border:1px solid #dfe7e2;border-top:none;padding:20px 24px;border-radius:0 0 12px 12px">' +
+    innerHtml +
+    (/^https:\/\//.test(settings.siteUrl)
+      ? '<p style="margin:22px 0 6px"><a href="' + esc_(settings.siteUrl) + '" style="background:#0f3d2e;color:#fff;text-decoration:none;padding:11px 18px;border-radius:8px;display:inline-block;font-weight:bold">Open the league site</a></p>'
+      : '') +
+    '<p style="margin:16px 0 0;color:#5d6b63;font-size:13px">' + esc_(footer) + '</p></div></div>';
+}
+
+function resultEmail_(settings, teams, r, heading, intro, footer) {
+  var name = function (id) { var t = teams.filter(function (x) { return x.id === id; })[0]; return t ? t.name : id; };
+  var row = function (label, value, bold) {
+    return '<tr><td style="padding:6px 0;color:#5d6b63;vertical-align:top">' + label + '</td>' +
+      '<td style="padding:6px 0' + (bold ? ';font-weight:bold' : '') + '">' + value + '</td></tr>';
+  };
+  var date = new Date(r.matchDate + 'T12:00:00Z');
+  return emailShell_(settings, heading,
+    '<p style="margin:0 0 16px">' + esc_(intro) + '</p>' +
+    '<table style="border-collapse:collapse;width:100%;font-size:15px">' +
+    row('Date', esc_(Utilities.formatDate(date, 'UTC', 'EEEE d MMMM yyyy'))) +
+    row('Home', esc_(name(r.homeTeamId))) +
+    row('Away', esc_(name(r.awayTeamId))) +
+    row('Score', esc_(scoreText_(r.sets)) + ' <span style="font-weight:normal;color:#5d6b63">(home first)</span>', true) +
+    row('Winner', esc_(name(r.winnerTeamId)), true) +
+    (r.disputeReason ? row('Reason', esc_(r.disputeReason)) : '') +
+    '</table>', footer);
+}
+
+// Never throws: a failed email must not stop a result being saved.
+function sendEmail_(kind, to, subject, html, resultId) {
+  var recipients = [];
+  (to || []).forEach(function (e) { e = normEmail_(e); if (e && recipients.indexOf(e) < 0) recipients.push(e); });
+  var outcome;
+  try {
+    if (!recipients.length) {
+      outcome = 'not sent: no recipients';
+    } else if (MailApp.getRemainingDailyQuota() < recipients.length) {
+      outcome = "not sent: today's Gmail quota is used up";
+    } else {
+      var settings = getSettings_();
+      var options = { to: recipients.join(','), subject: subject, htmlBody: html, name: settings.leagueName };
+      if (settings.replyTo) options.replyTo = settings.replyTo;
+      MailApp.sendEmail(options);
+      outcome = 'sent';
+    }
+  } catch (err) {
+    outcome = 'error: ' + (err && err.message ? err.message : err);
+  }
+  try {
+    appendRow_('Email log', {
+      'Time': new Date().toISOString(), 'Kind': kind, 'To': recipients.join(', '), 'Subject': subject,
+      'Result ID': resultId || '', 'Outcome': outcome
+    });
+  } catch (err) { console.error(err); }
+  return outcome === 'sent';
+}
+
+// ---------------------------------------------------------------------------
+// One-off tools for the organiser (run from the Apps Script editor)
+// ---------------------------------------------------------------------------
+
+/** Creates the tabs, headers and dropdowns. Safe to run again. */
+function setup() {
+  var ss = SpreadsheetApp.getActive();
+  Object.keys(TABS).forEach(function (name) {
+    var headers = TABS[name];
+    var sh = ss.getSheetByName(name);
+    if (!sh) {
+      sh = ss.insertSheet(name);
+      sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+      sh.setFrozenRows(1);
+    } else {
+      var have = headersOf_(sh);
+      var missing = headers.filter(function (h) { return have.indexOf(h) < 0; });
+      if (missing.length) {
+        throw new Error('The "' + name + '" tab is missing the columns: ' + missing.join(', ') +
+          '. Use a new, empty spreadsheet for this version of the site, or add those columns.');
+      }
+    }
+  });
+
+  var settings = ss.getSheetByName('Settings');
+  if (settings.getLastRow() < 2) {
+    settings.getRange(2, 1, 5, 3).setValues([
+      ['League name', 'Tennis League', 'Shown at the top of the site and in emails'],
+      ['Current season', String(new Date().getFullYear()), 'New results are filed under this season'],
+      ['Site link', '', 'The GitHub Pages address, used for the button in emails'],
+      ['League emails', '', 'Who is told when a result is confirmed or disputed (comma separated)'],
+      ['Reply-to email', '', 'Optional: where replies to the emails go']
+    ]);
+    settings.getRange('B2:B6').setNumberFormat('@');
+  }
+
+  var results = ss.getSheetByName('Results');
+  setDropdown_(results, 'Status', STATUSES);
+  setDropdown_(ss.getSheetByName('Members'), 'Role', ROLES);
+
+  var teams = ss.getSheetByName('Teams');
+  var activeCol = headersOf_(teams).indexOf('Active') + 1;
+  teams.getRange(2, activeCol, Math.max(teams.getMaxRows() - 1, 1), 1)
+    .setDataValidation(SpreadsheetApp.newDataValidation().requireCheckbox().build());
+
+  secret_();
+  var first = ss.getSheetByName('Sheet1');
+  if (first && ss.getSheets().length > 1 && first.getLastRow() === 0) ss.deleteSheet(first);
+}
+
+function setDropdown_(sh, header, options) {
+  var col = headersOf_(sh).indexOf(header) + 1;
+  if (col < 1) return;
+  sh.getRange(2, col, Math.max(sh.getMaxRows() - 1, 1), 1).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(options, true).setAllowInvalid(false).build());
+}
+
+/** Signs everyone out of the website (they sign in again with a new code). */
+function signEveryoneOut() {
+  PropertiesService.getScriptProperties().setProperty('SESSION_SECRET', Utilities.getUuid() + Utilities.getUuid());
+}
+
+/** Sends a test email to you, to check that email works. */
+function sendTestEmail() {
+  var me = Session.getEffectiveUser().getEmail();
+  MailApp.sendEmail({ to: me, subject: 'Tennis league: test email', htmlBody: emailShell_(getSettings_(), 'Email is working',
+    '<p>This came from the league spreadsheet\'s script.</p>', 'You can delete this email.') });
+}

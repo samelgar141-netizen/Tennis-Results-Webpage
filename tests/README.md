@@ -8,8 +8,10 @@ cd tests && npm ci && npx playwright install chromium
 
 | Suite | What it checks | Needs |
 |---|---|---|
-| `npm run test:db` | `supabase/schema.sql` on a real Postgres: who can read and write what, the score rules, winner-only logging and loser-only confirmation, emails (recipients and escaping), rate limit, sign-up hook | Postgres 16 (`PGHOST`, `PGPORT`, user `postgres`) |
+| `npm run test:server` | `apps-script/Code.gs`: sign-in codes (expiry, attempts, rate limits), tokens (tampering, expiry, removal from Members), winner-only logging and loser-only confirmation, score rules (and that they match `js/scoring.js` exactly), emails (recipients, escaping, quota), and that nothing typed on the site becomes a formula in the Sheet | Node only |
 | `npm run test:e2e` | The website in demo mode: sign-in, results, logging, confirming, permissions, mobile layout | `python3 -m http.server 8123` running in the repo root |
-| `npm run test:integration` | The website using its **Supabase** backend against the real schema behind a real PostgREST. Only Supabase Auth is faked (`integration/fake_supabase.py`) | Postgres plus the `postgrest` binary (`POSTGREST_BIN`) |
+| `npm run test:integration` | The website in a real browser using its **Apps Script** backend. Google's two web app hosts point at a local HTTPS stand-in that runs the real `Code.gs`, including Google's redirect, so CORS and the Content Security Policy are exercised for real | `openssl` |
 
-`db/supabase-stub.sql` adds the few Supabase pieces plain Postgres lacks (`auth.jwt()`, roles, `pg_net`, Vault), so emails are recorded in `net.sent` rather than sent.
+`server/gas-fake.mjs` runs `Code.gs` in Node with in-memory versions of the Google services it uses (SpreadsheetApp, MailApp, CacheService, PropertiesService, LockService, Utilities). The fake Sheet behaves like the real one where it matters: it turns `=…` into a formula and `6-4` into a date unless the value is written as text.
+
+Set `PLAYWRIGHT` to Playwright's `index.mjs` path if it isn't installed in `tests/node_modules`.
