@@ -1,0 +1,33 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+
+      - name: Apps Script backend tests
+        run: npm run test:server
+
+      - name: Website tests (demo mode)
+        run: |
+          (cd .. && python3 -m http.server 8123 >/dev/null 2>&1 &)
+          npm run test:e2e
+
+      - name: Website + Apps Script integration tests
+        run: npm run test:integration
