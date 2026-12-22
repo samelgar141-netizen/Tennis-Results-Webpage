@@ -115,7 +115,7 @@ Everything is done in the Google Sheet (no code needed), apart from disputes, wh
 
 - **People:** add or delete rows on **Members**. Changes take effect on the member's next click.
 - **Teams:** edit **Teams**. Renaming is fine; changing a Team ID isn't, once it has results.
-- **Disputes:** the easiest way is the site's **Disputes** page, signed in as an `admin`: confirm as logged, correct the score, or void, with an optional note. Both captains and the League emails get the outcome, and the result row records who resolved it, when, and the note. You can also do it by hand on **Results**, but then nobody is emailed:
+- **Disputes:** the easiest way is the site's **Disputes** page, signed in as an `admin`: confirm as logged, correct the score, or void, with an optional note. When a result is disputed, every admin who isn't on either team is emailed a link to the Disputes page. Both captains and the League emails get the outcome, and the result row records who resolved it, when, and the note. You can also do it by hand on **Results**, but then nobody is emailed:
   - correct the **Score** (home team first, e.g. `6-4, 3-6, 1-0`, with the tiebreak as 1-0 or 0-1) and set **Status** to `confirmed`; the winner follows the score; or
   - set **Status** to `void` so the winning captain can log it again.
 - **New season:** change **Current season** on **Settings**. Old seasons stay viewable from the season picker on the site.

@@ -488,6 +488,22 @@ function respond_(body, me) {
                 : loserName + ' disputed your result. The league has been told and will be in touch.',
       'You logged this result.'),
     result.id);
+
+  // Disputes: tell the league admins who can resolve it (not ones on either team).
+  if (!confirmed) {
+    var admins = getMembers_().filter(function (m) {
+      return m.role === 'admin' && m.teamId !== result.homeTeamId && m.teamId !== result.awayTeamId;
+    }).map(function (m) { return m.email; });
+    var link = /^https:\/\//.test(settings.siteUrl) ? settings.siteUrl.replace(/#.*$/, '') + '#/disputes' : '';
+    sendEmail_('dispute_admins', admins,
+      'Dispute to resolve: ' + name(result.homeTeamId) + ' v ' + name(result.awayTeamId),
+      resultEmail_({ leagueName: settings.leagueName, siteUrl: link, buttonLabel: 'Resolve on the Disputes page' }, teams, result,
+        'A result needs resolving',
+        loserName + ' have disputed the result ' + winnerName + ' logged. Please check the reason, speak to both teams, ' +
+        'then confirm it, correct the score or void it on the Disputes page. Both teams are emailed the outcome.',
+        "You're getting this because you're a league admin. Admins on either team can't resolve it, so they weren't sent this."),
+      result.id);
+  }
   return result.status;
 }
 
@@ -695,7 +711,7 @@ function emailShell_(settings, heading, innerHtml, footer) {
     '<div style="border:1px solid #dfe7e2;border-top:none;padding:20px 24px;border-radius:0 0 12px 12px">' +
     innerHtml +
     (/^https:\/\//.test(settings.siteUrl)
-      ? '<p style="margin:22px 0 6px"><a href="' + esc_(settings.siteUrl) + '" style="background:#0f3d2e;color:#fff;text-decoration:none;padding:11px 18px;border-radius:8px;display:inline-block;font-weight:bold">Open the league site</a></p>'
+      ? '<p style="margin:22px 0 6px"><a href="' + esc_(settings.siteUrl) + '" style="background:#0f3d2e;color:#fff;text-decoration:none;padding:11px 18px;border-radius:8px;display:inline-block;font-weight:bold">' + esc_(settings.buttonLabel || 'Open the league site') + '</a></p>'
       : '') +
     '<p style="margin:16px 0 0;color:#5d6b63;font-size:13px">' + esc_(footer) + '</p></div></div>';
 }
