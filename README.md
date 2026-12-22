@@ -3,10 +3,11 @@
 A members-only website for a tennis league. It's hosted free on GitHub Pages, and a Google Sheet is the database. You don't need any accounts beyond the Google account you already have.
 
 - **Sign in:** only emails on the league's members list can sign in. Each person gets a one-time code by email, so there are no passwords.
-- **Log a win:** the **winning captain** enters the score: two sets, plus a championship tiebreak at one set all.
+- **Log a win:** the **winning captain** enters the score: two sets, plus a championship tiebreak at one set all, entered as 1-0 to the team that won it.
 - **Confirm:** the **losing captain** is emailed and confirms the result, or disputes it with a reason. The league is emailed either way.
 - **Resolve disputes:** a **league admin** opens the **Disputes** page and confirms the result as logged, corrects the score, or voids it. Both captains and the league are emailed the outcome.
 - **Results:** confirmed results go straight into each division's league table, alongside a list of matches.
+- **Points:** 5 for a 2-0 win, 4 for a 2-1 win, 2 for a 1-2 loss, 1 for a 0-2 loss. Teams level on points are split by set difference, then game difference. The championship tiebreak counts as one set and one game.
 
 To try it without setting anything up, open the site while `js/config.js` is empty. It runs in **demo mode** with sample teams and results.
 
@@ -115,7 +116,7 @@ Everything is done in the Google Sheet (no code needed), apart from disputes, wh
 - **People:** add or delete rows on **Members**. Changes take effect on the member's next click.
 - **Teams:** edit **Teams**. Renaming is fine; changing a Team ID isn't, once it has results.
 - **Disputes:** the easiest way is the site's **Disputes** page, signed in as an `admin`: confirm as logged, correct the score, or void, with an optional note. Both captains and the League emails get the outcome, and the result row records who resolved it, when, and the note. You can also do it by hand on **Results**, but then nobody is emailed:
-  - correct the **Score** (home team first, e.g. `6-4, 3-6, 10-8`) and set **Status** to `confirmed`; the winner follows the score; or
+  - correct the **Score** (home team first, e.g. `6-4, 3-6, 1-0`, with the tiebreak as 1-0 or 0-1) and set **Status** to `confirmed`; the winner follows the score; or
   - set **Status** to `void` so the winning captain can log it again.
 - **New season:** change **Current season** on **Settings**. Old seasons stay viewable from the season picker on the site.
 - **Did an email go out?** See the **Email log** tab. A result is always saved, even if an email fails.

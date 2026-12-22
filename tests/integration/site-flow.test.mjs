@@ -139,7 +139,7 @@ test('logging a win saves it as pending and emails the losing captains', async (
   await page.click('.nav-link:has-text("Log a win")');
   await page.selectOption('#opponent', 'oakfield');
   await page.click('.seg[data-venue="away"]');
-  const scores = [[4, 6], [6, 3], [7, 10]]; // home (Oakfield) first; Sutton win the tiebreak
+  const scores = [[4, 6], [6, 3], [0, 1]]; // home (Oakfield) first; Sutton win the tiebreak
   for (let set = 0; set < 3; set++) for (let side = 0; side < 2; side++) {
     await page.fill(`input[data-side="${side}"][data-set="${set}"]`, String(scores[set][side]));
   }
@@ -147,7 +147,7 @@ test('logging a win saves it as pending and emails the losing captains', async (
   await page.waitForSelector('.success');
   const [row] = gas.sheet('Results').objects();
   assert.equal(row.Status, 'pending');
-  assert.equal(row['Score (home first)'], '4-6, 6-3, 7-10');
+  assert.equal(row['Score (home first)'], '4-6, 6-3, 0-1');
   assert.equal(row.Winner, 'sutton');
   assert.equal(gas.sent.at(-1).to, 'captain.oakfield@example.com,vice.oakfield@example.com');
 });

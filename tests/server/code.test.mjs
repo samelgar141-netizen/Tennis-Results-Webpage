@@ -159,13 +159,13 @@ describe('logging a result', () => {
   beforeEach(() => { sutton = signIn(gas, 'captain.sutton@example.com'); gas.sent.length = 0; });
 
   test('the winner logs it: saved as pending, losing captains emailed', () => {
-    const id = ok(win(sutton, { venue: 'away', sets: [[4, 6], [6, 3], [7, 10]] }));
+    const id = ok(win(sutton, { venue: 'away', sets: [[4, 6], [6, 3], [0, 1]] }));
     const [row] = gas.sheet('Results').objects();
     assert.equal(row['Result ID'], id);
     assert.equal(row['Home team'], 'oakfield');
     assert.equal(row['Away team'], 'sutton');
     assert.equal(row.Winner, 'sutton');
-    assert.equal(row['Score (home first)'], '4-6, 6-3, 7-10');
+    assert.equal(row['Score (home first)'], '4-6, 6-3, 0-1');
     assert.equal(row['Match date'], daysAgo(2));
     assert.equal(row.Status, 'pending');
     assert.equal(row['Submitted by'], 'captain.sutton@example.com');
@@ -202,8 +202,9 @@ describe('logging a result', () => {
   test('bad scores are refused', () => {
     err(win(sutton, { sets: [[6, 5], [6, 0]] }), /Set 1 score 6-5 isn't valid/);
     err(win(sutton, { sets: [[6, 3], [4, 6]] }), /championship tiebreak/);
-    err(win(sutton, { sets: [[6, 3], [6, 4], [10, 2]] }), /No championship tiebreak/);
-    err(win(sutton, { sets: [[6, 3], [4, 6], [11, 7]] }), /first to 10, 2 points clear/);
+    err(win(sutton, { sets: [[6, 3], [6, 4], [1, 0]] }), /No championship tiebreak/);
+    err(win(sutton, { sets: [[6, 3], [4, 6], [10, 7]] }), /enter 1 for the team that won it/);
+    err(win(sutton, { sets: [[6, 3], [4, 6], [1, 1]] }), /enter 1 for the team that won it/);
     err(win(sutton, { sets: [['6', 3], [6, 4]] }), /whole numbers/);
     err(win(sutton, { sets: 'six-love' }), /scores for sets 1 and 2|whole numbers/);
     err(win(sutton, { sets: null }), /scores for sets 1 and 2/);
@@ -302,7 +303,7 @@ describe('spreadsheet safety', () => {
 });
 
 test('server and website agree on every score', () => {
-  const values = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+  const values = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
   const sets = [];
   for (const h of [0, 4, 5, 6, 7]) for (const a of [0, 4, 5, 6, 7]) sets.push([h, a]);
   const tbs = [];
@@ -316,7 +317,21 @@ test('server and website agree on every score', () => {
     assert.equal(server, web, JSON.stringify(score));
     checked++;
   }
-  assert.ok(checked > 100000);
+  assert.ok(checked > 90000);
+});
+
+test('results logged with a points tiebreak (e.g. 10-8) are read as 1-0', () => {
+  const id = ok(win(signIn(gas, 'captain.sutton@example.com'), { sets: [[6, 3], [4, 6], [1, 0]] }));
+  const sheet = gas.sheet('Results');
+  const row = sheet.rows.findIndex((r) => r[0] === id) + 1;
+  const col = sheet.rows[0].indexOf('Score (home first)') + 1;
+  for (const [text, sets, winner] of [['6-3, 4-6, 8-10', [[6, 3], [4, 6], [0, 1]], 'oakfield'], ['6-3, 4-6, [12-10]', [[6, 3], [4, 6], [1, 0]], 'sutton']]) {
+    sheet.getRange(row, col).setValue("'" + text);
+    const r = ok(gas.call('listResults', { token: signIn(gas, 'viewer@example.com'), season: '2026' })).find((x) => x.id === id);
+    assert.deepEqual(r.sets, sets);
+    assert.equal(r.winnerTeamId, winner);
+    clock += 61e3;
+  }
 });
 
 describe('test data', () => {
@@ -416,13 +431,13 @@ describe('resolving disputes', () => {
     err(gas.call('resolveDispute', { token: admin, resultId: id, decision: 'correct', sets: [[6, 3], [6, 6]] }), /.+/);
     assert.equal(row(id).Status, 'disputed');
     gas.sent.length = 0;
-    ok(gas.call('resolveDispute', { token: admin, resultId: id, decision: 'correct', sets: [[6, 3], [4, 6], [8, 10]] }));
+    ok(gas.call('resolveDispute', { token: admin, resultId: id, decision: 'correct', sets: [[6, 3], [4, 6], [0, 1]] }));
     const r = row(id);
     assert.equal(r.Status, 'confirmed');
-    assert.equal(r['Score (home first)'], '6-3, 4-6, 8-10');
+    assert.equal(r['Score (home first)'], '6-3, 4-6, 0-1');
     const listed = table(admin).find((x) => x.id === id);
     assert.equal(listed.winnerTeamId, 'oakfield');
-    assert.deepEqual(listed.sets, [[6, 3], [4, 6], [8, 10]]);
+    assert.deepEqual(listed.sets, [[6, 3], [4, 6], [0, 1]]);
     assert.match(gas.sent[0].subject, /Oakfield LTC won \(score corrected\)/);
     assert.match(gas.sent[0].htmlBody, /originally logged as 6-3, 6-4/);
   });

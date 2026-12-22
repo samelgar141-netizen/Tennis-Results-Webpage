@@ -401,6 +401,10 @@ main { flex: 1; outline: none; }
 .match-actions { margin: 0 16px 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 .actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
 .dispute-box { display: grid; gap: 12px; }
+.standings .pts { font-weight: 700; color: var(--win); }
+.standings thead .pts { color: var(--gold); }
+.table-wrap:has(+ .points-key) { margin-bottom: 0; }
+.points-key { margin: 0 -26px -26px; padding: 14px 26px 18px; font-size: .82rem; line-height: 1.5; color: var(--muted); border-top: 1px solid var(--line); }
 .resolve-panel { gap: 16px; }
 .resolve-title { font-weight: 600; }
 .resolve-score .verdict { margin-top: 4px; }
@@ -459,6 +463,7 @@ main { flex: 1; outline: none; }
   .table-wrap { margin: -2px -20px -20px; }
   .standings th:first-child, .standings td:first-child { padding-left: 14px; }
   .standings th:last-child, .standings td:last-child { padding-right: 14px; }
+  .points-key { margin: 0 -20px -20px; padding: 12px 14px 14px; }
   .hide-sm { display: none; }
   .log-grid { grid-template-columns: 1fr; }
   .scoreboard-input .sb-row { grid-template-columns: minmax(0, 1fr) repeat(3, 3.2rem); gap: 6px; }
