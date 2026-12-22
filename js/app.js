@@ -28,6 +28,11 @@ const loserOf = (r) => (r.winnerTeamId === r.homeTeamId ? r.awayTeamId : r.homeT
 const isCaptain = () => !!state.profile?.teamId && ['captain', 'admin'].includes(state.profile.role);
 const needsMyConfirmation = () =>
   isCaptain() ? state.results.filter((r) => r.status === 'pending' && loserOf(r) === state.profile.teamId) : [];
+const isAdmin = () => state.profile?.role === 'admin';
+const involvesMyTeam = (r) => !!state.profile?.teamId && [r.homeTeamId, r.awayTeamId].includes(state.profile.teamId);
+// Disputes an admin can resolve (not ones involving their own team).
+const disputesToResolve = () => isAdmin() && state.season === state.league?.currentSeason
+  ? state.results.filter((r) => r.status === 'disputed' && !involvesMyTeam(r)) : [];
 
 let memberLoad = null;
 function loadMember() {
@@ -66,7 +71,7 @@ function resetState() {
 // Routing
 // ---------------------------------------------------------------------------
 
-const ROUTES = { '#/results': renderResults, '#/log': renderLog, '#/confirm': renderConfirmations };
+const ROUTES = { '#/results': renderResults, '#/log': renderLog, '#/confirm': renderConfirmations, '#/disputes': renderDisputes };
 
 function route() {
   if (!state.profile) return renderSignIn();
@@ -219,7 +224,7 @@ function renderShell(view, renderView) {
     h('div', { class: 'user-menu-head' },
       h('strong', {}, p.fullName || p.email),
       h('span', { class: 'muted' }, p.email),
-      h('span', { class: 'role-pill' }, p.teamName ? `${p.role === 'admin' ? 'Admin' : 'Captain'} · ${p.teamName}` : p.role === 'admin' ? 'League admin' : 'League member')),
+      h('span', { class: 'role-pill' }, p.teamName ? `${p.role === 'admin' ? 'League admin' : 'Captain'} · ${p.teamName}` : p.role === 'admin' ? 'League admin' : 'League member')),
     h('button', { class: 'menu-item', type: 'button', onclick: () => api.signOut() }, icon('logout'), 'Sign out'));
   const avatar = h('button', {
     class: 'avatar', type: 'button', 'aria-label': 'Account menu', 'aria-expanded': 'false',
@@ -245,7 +250,8 @@ function renderShell(view, renderView) {
         h('nav', { class: 'nav', 'aria-label': 'Main' },
           link('#/results', 'Results', 'trophy'),
           isCaptain() ? link('#/log', 'Log a win', 'plus') : null,
-          isCaptain() ? link('#/confirm', 'Confirmations', 'inbox', pending) : null))),
+          isCaptain() ? link('#/confirm', 'Confirmations', 'inbox', pending) : null,
+          isAdmin() ? link('#/disputes', 'Disputes', 'flag', disputesToResolve().length) : null))),
     main,
     h('footer', { class: 'footer' },
       h('div', { class: 'container footer-inner' },
@@ -314,6 +320,8 @@ function renderResults(main) {
       }, d))) : null,
     needsMyConfirmation().length ? h('a', { href: '#/confirm', class: 'callout callout-warn' }, icon('inbox'),
       h('span', {}, h('strong', {}, `${needsMyConfirmation().length} result${needsMyConfirmation().length > 1 ? 's' : ''} waiting for your confirmation.`), ' Review now →')) : null,
+    disputesToResolve().length ? h('a', { href: '#/disputes', class: 'callout callout-warn' }, icon('flag'),
+      h('span', {}, h('strong', {}, `${disputesToResolve().length} disputed result${disputesToResolve().length > 1 ? 's' : ''} to resolve.`), ' Review now →')) : null,
     h('div', { class: 'results-grid' },
       h('section', { class: 'card', 'aria-labelledby': 'table-title' },
         h('div', { class: 'card-head' }, h('h2', { id: 'table-title' }, state.division ? `${state.division} table` : 'League table')),
@@ -549,7 +557,132 @@ function renderConfirmations(main) {
     }),
     section('Needs your confirmation', 'Results other captains have logged as a win against you.', toConfirm, confirmCard, 'Nothing to confirm right now.'),
     section('Waiting for the other captain', 'Wins you logged that the losing captain hasn\'t confirmed yet.', waiting, (r) => matchCard(r), 'No results waiting.'),
-    section('Disputed', 'The league has been told about these and will sort them out.', disputed, (r) => matchCard(r), 'No disputes.'));
+    section('Disputed', 'A league admin will look into these and email both captains with the outcome.', disputed, (r) => matchCard(r), 'No disputes.'));
+}
+
+// ---------------------------------------------------------------------------
+// Disputes (league admins)
+// ---------------------------------------------------------------------------
+
+function renderDisputes(main) {
+  if (!isAdmin()) {
+    setPage(main, pageHero({ title: 'Disputes' }), emptyState('lock', 'League admins only', 'Disputed results are resolved by the league admins.'));
+    return;
+  }
+  // Disputes are always about the current season.
+  if (state.season !== state.league.currentSeason) {
+    state.season = state.league.currentSeason;
+    main.replaceChildren(h('div', { class: 'loading' }, h('span', { class: 'spinner' }), 'Loading…'));
+    refreshResults().then(route, (e) => toast(e.message, 'error'));
+    return;
+  }
+  const open = disputesToResolve();
+  const mine = state.results.filter((r) => r.status === 'disputed' && involvesMyTeam(r));
+  setPage(main,
+    pageHero({
+      eyebrow: 'League admin',
+      title: 'Disputes',
+      lede: 'Check the reason and speak to both captains. Then confirm the result as logged, correct the score, or void it so the match can be logged again. Both captains and the league are emailed the outcome.'
+    }),
+    h('section', { class: 'confirm-section' },
+      h('div', { class: 'section-head' }, h('h2', {}, 'To resolve', h('span', { class: 'count' }, open.length)),
+        h('p', { class: 'muted' }, `Disputed results in season ${state.season}.`)),
+      open.length ? h('div', { class: 'match-list' }, open.map(disputeCard))
+        : h('p', { class: 'muted empty-line' }, 'No disputes to resolve. Nice.')),
+    mine.length ? h('section', { class: 'confirm-section' },
+      h('div', { class: 'section-head' }, h('h2', {}, 'Involving your team', h('span', { class: 'count' }, mine.length)),
+        h('p', { class: 'muted' }, "You can't resolve these yourself. Another league admin needs to, or the organiser can in the spreadsheet.")),
+      h('div', { class: 'match-list' }, mine.map((r) => matchCard(r)))) : null);
+}
+
+function disputeCard(r) {
+  let mode = null;
+  const note = h('textarea', { class: 'input', rows: '2', maxlength: '1000', placeholder: 'Optional: a short explanation for both captains' });
+
+  // Score editor for "correct the score", home team first, prefilled with what was logged.
+  const inputs = [0, 1].map((side) => [0, 1, 2].map((set) => h('input', {
+    type: 'number', inputmode: 'numeric', min: '0', max: '99', class: 'score-input',
+    'aria-label': `${set === 2 ? 'Championship tiebreak' : `Set ${set + 1}`}, ${side === 0 ? 'home' : 'away'} team`,
+    value: r.sets[set] ? String(r.sets[set][side]) : '', dataset: { side: String(side), set: String(set) }
+  })));
+  const verdict = h('div', { class: 'verdict', role: 'status', 'aria-live': 'polite' });
+  const editor = h('div', { class: 'field resolve-score' },
+    h('span', { class: 'field-label' }, 'Correct score (home team first)'),
+    h('div', { class: 'scoreboard scoreboard-input' },
+      h('div', { class: 'sb-row sb-head' }, h('span', { class: 'sb-team' }), h('span', { class: 'sb-score' }, 'Set 1'),
+        h('span', { class: 'sb-score' }, 'Set 2'), h('span', { class: 'sb-score' }, 'TB')),
+      [r.homeTeamId, r.awayTeamId].map((id, side) => h('div', { class: 'sb-row' },
+        h('span', { class: 'sb-team' }, h('span', { class: 'sb-name' }, teamName(id))), inputs[side]))),
+    verdict);
+
+  const readSets = () => {
+    const sets = [];
+    for (let i = 0; i < 3; i++) {
+      const a = inputs[0][i].value, b = inputs[1][i].value;
+      if (a === '' && b === '') continue;
+      if (a === '' || b === '') return null;
+      sets.push([Number(a), Number(b)]);
+    }
+    return sets;
+  };
+  const apply = h('button', { type: 'button', class: 'btn btn-primary' });
+  const title = h('p', { class: 'resolve-title' });
+  const checkScore = () => {
+    if (mode !== 'correct') return;
+    const sets = readSets();
+    let kind = 'error', text = 'Fill in both scores for each set.';
+    if (sets) {
+      try {
+        const { winner } = validateScore(sets);
+        const same = JSON.stringify(sets) === JSON.stringify(r.sets);
+        kind = same ? 'warn' : 'win';
+        text = same ? 'This is the score as logged. Use "Confirm as logged" instead, or change the score.'
+          : `Win for ${teamName(winner === 'home' ? r.homeTeamId : r.awayTeamId)}.`;
+      } catch (e) { text = e.message; }
+    }
+    verdict.className = `verdict verdict-${kind}`;
+    verdict.replaceChildren(icon(kind === 'win' ? 'checkCircle' : 'alert'), h('span', {}, text));
+    apply.disabled = kind !== 'win';
+  };
+  inputs.flat().forEach((i) => i.addEventListener('input', checkScore));
+
+  const MODES = {
+    confirm: { title: 'Confirm the result exactly as it was logged.', button: 'Confirm result', icon: 'check', cls: 'btn-primary' },
+    correct: { title: 'Enter the correct score. The result is then confirmed with that score.', button: 'Confirm corrected score', icon: 'check', cls: 'btn-primary' },
+    void: { title: "Void the result. It won't count, and the winning captain can log the match again.", button: 'Void result', icon: 'flag', cls: 'btn-danger' }
+  };
+  const panel = h('div', { class: 'dispute-box resolve-panel', hidden: true },
+    title, editor,
+    h('label', { class: 'field' }, h('span', {}, 'Note to the captains'), note),
+    h('div', { class: 'actions' },
+      h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => { panel.hidden = true; buttons.hidden = false; mode = null; } }, 'Cancel'),
+      apply));
+  const open = (m) => {
+    mode = m;
+    const cfg = MODES[m];
+    title.textContent = cfg.title;
+    apply.className = `btn ${cfg.cls}`;
+    apply.replaceChildren(icon(cfg.icon), cfg.button);
+    apply.disabled = false;
+    editor.hidden = m !== 'correct';
+    buttons.hidden = true;
+    panel.hidden = false;
+    checkScore();
+  };
+  const buttons = h('div', { class: 'actions' },
+    h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => open('void') }, 'Void'),
+    h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => open('correct') }, 'Correct score'),
+    h('button', { type: 'button', class: 'btn btn-primary', onclick: () => open('confirm') }, icon('check'), 'Confirm as logged'));
+
+  apply.addEventListener('click', () => busy(apply, async () => {
+    try {
+      const status = await api.resolveDispute(r.id, mode, { sets: mode === 'correct' ? readSets() : undefined, note: note.value });
+      await refreshResults();
+      toast(status === 'void' ? 'Result voided. Both captains have been emailed.' : 'Dispute resolved. Both captains have been emailed.');
+      route();
+    } catch (e) { toast(e.message, 'error'); }
+  }));
+  return matchCard(r, { actions: h('div', { class: 'match-actions' }, buttons, panel) });
 }
 
 function confirmCard(r) {

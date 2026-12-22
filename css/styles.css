@@ -372,7 +372,7 @@ main { flex: 1; outline: none; }
 .scoreboard-input .sb-name { color: #fff; font: 600 1.15rem/1.2 var(--font-display); }
 .sb-tb-head.is-off { opacity: .35; }
 .field .score-input {
-  width: 100%; height: 56px; text-align: center; font: 600 1.7rem/1 var(--font); font-variant-numeric: tabular-nums; color: #fff;
+  width: 100%; height: 56px; padding: 0; text-align: center; font: 600 1.7rem/1 var(--font); font-variant-numeric: tabular-nums; color: #fff;
   background: rgba(7, 36, 26, .55); border: 1px solid rgba(255, 255, 255, .22); border-radius: var(--radius-sm); -moz-appearance: textfield;
 }
 .field .score-input::-webkit-inner-spin-button, .field .score-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
@@ -401,6 +401,9 @@ main { flex: 1; outline: none; }
 .match-actions { margin: 0 16px 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 .actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
 .dispute-box { display: grid; gap: 12px; }
+.resolve-panel { gap: 16px; }
+.resolve-title { font-weight: 600; }
+.resolve-score .verdict { margin-top: 4px; }
 
 /* ---------- Toast, dialog, loading ---------- */
 .toast {

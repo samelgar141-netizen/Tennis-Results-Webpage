@@ -368,3 +368,84 @@ describe('test data', () => {
     gas.context.loadTestData(); // and it can be loaded again
   });
 });
+
+describe('resolving disputes', () => {
+  // A disputed Sutton v Oakfield result (Sutton logged a 6-3, 6-4 home win).
+  const disputed = () => {
+    const id = ok(win(signIn(gas, 'captain.sutton@example.com')));
+    clock += 61e3;
+    ok(gas.call('respond', { token: signIn(gas, 'captain.oakfield@example.com'), resultId: id, decision: 'dispute', reason: 'We won the second set' }));
+    gas.sheet('Members').appendRow(['secretary@example.com', 'Sue Secretary', 'admin', '']);
+    clock += 61e3;
+    return { id, admin: signIn(gas, 'secretary@example.com') };
+  };
+  const row = (id) => gas.sheet('Results').objects().find((r) => r['Result ID'] === id);
+  const table = (token) => ok(gas.call('listResults', { token, season: '2026' }));
+
+  test('only admins can resolve, and not for their own team', () => {
+    const { id } = disputed();
+    clock += 61e3;
+    err(gas.call('resolveDispute', { token: signIn(gas, 'captain.hillview@example.com'), resultId: id, decision: 'confirm' }), /Only league admins/);
+    err(gas.call('resolveDispute', { token: signIn(gas, 'viewer@example.com'), resultId: id, decision: 'confirm' }), /Only league admins/);
+    err(gas.call('resolveDispute', { token: signIn(gas, 'vice.oakfield@example.com'), resultId: id, decision: 'confirm' }), /involving your own team/);
+    err(gas.call('resolveDispute', { resultId: id, decision: 'confirm' }), /sign in/i);
+    assert.equal(row(id).Status, 'disputed');
+  });
+
+  test('confirm as logged: counts in the table, captains and league emailed, audit trail kept', () => {
+    const { id, admin } = disputed();
+    gas.sent.length = 0;
+    assert.equal(ok(gas.call('resolveDispute', { token: admin, resultId: id, decision: 'confirm', note: 'Checked the scorecard' })), 'confirmed');
+    const r = row(id);
+    assert.equal(r.Status, 'confirmed');
+    assert.equal(r['Score (home first)'], '6-3, 6-4');
+    assert.equal(r['Resolved by'], 'secretary@example.com');
+    assert.ok(r['Resolved at']);
+    assert.equal(r['Resolution note'], 'Checked the scorecard');
+    assert.equal(table(admin).find((x) => x.id === id).status, 'confirmed');
+    assert.equal(gas.sent.length, 1);
+    const to = gas.sent[0].to.split(',');
+    for (const e of ['captain.sutton@example.com', 'captain.oakfield@example.com', 'vice.oakfield@example.com', 'league-secretary@example.com', 'results@example.com']) assert.ok(to.includes(e), e);
+    assert.match(gas.sent[0].subject, /Dispute resolved: Sutton Tennis Club beat Oakfield LTC/);
+    assert.match(gas.sent[0].htmlBody, /Checked the scorecard/);
+    err(gas.call('resolveDispute', { token: admin, resultId: id, decision: 'void' }), /no longer disputed/);
+  });
+
+  test('correct the score: the winner can flip', () => {
+    const { id, admin } = disputed();
+    err(gas.call('resolveDispute', { token: admin, resultId: id, decision: 'correct', sets: [[6, 3], [6, 6]] }), /.+/);
+    assert.equal(row(id).Status, 'disputed');
+    gas.sent.length = 0;
+    ok(gas.call('resolveDispute', { token: admin, resultId: id, decision: 'correct', sets: [[6, 3], [4, 6], [8, 10]] }));
+    const r = row(id);
+    assert.equal(r.Status, 'confirmed');
+    assert.equal(r['Score (home first)'], '6-3, 4-6, 8-10');
+    const listed = table(admin).find((x) => x.id === id);
+    assert.equal(listed.winnerTeamId, 'oakfield');
+    assert.deepEqual(listed.sets, [[6, 3], [4, 6], [8, 10]]);
+    assert.match(gas.sent[0].subject, /Oakfield LTC won \(score corrected\)/);
+    assert.match(gas.sent[0].htmlBody, /originally logged as 6-3, 6-4/);
+  });
+
+  test('void: drops out and the match can be logged again', () => {
+    const { id, admin } = disputed();
+    assert.equal(ok(gas.call('resolveDispute', { token: admin, resultId: id, decision: 'void', note: '<b>wrong date</b>' })), 'void');
+    assert.equal(row(id).Status, 'void');
+    assert.ok(!table(admin).some((x) => x.id === id));
+    assert.match(gas.sent.at(-1).subject, /Result voided/);
+    assert.ok(!gas.sent.at(-1).htmlBody.includes('<b>wrong'), 'note is escaped');
+    clock += 61e3;
+    ok(win(signIn(gas, 'captain.sutton@example.com'))); // same fixture and date allowed again
+  });
+
+  test('a sheet made before this feature gets the new columns added', () => {
+    const results = gas.sheet('Results');
+    const width = results.rows[0].length;
+    results.rows.forEach((r) => r.splice(width - 3, 3)); // remove Resolved by / at / note
+    const { id, admin } = disputed();
+    ok(gas.call('resolveDispute', { token: admin, resultId: id, decision: 'confirm', note: '=1+1' }));
+    assert.deepEqual(results.rows[0].slice(-3), ['Resolved by', 'Resolved at', 'Resolution note']);
+    assert.equal(row(id)['Resolution note'], '=1+1', 'stored as text, not a formula');
+    gas.context.setup(); // and setup() no longer refuses it
+  });
+});

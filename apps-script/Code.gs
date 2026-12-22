@@ -6,7 +6,7 @@
  * The Google Sheet this script belongs to is the database:
  *   Settings   league name, current season, site link, league email addresses
  *   Teams      Team ID | Team name | Division | Active
- *   Members    Email | Name | Role (captain / viewer / admin) | Team ID
+ *   Members    Email | Name | Role (captain / viewer / admin; admins resolve disputes) | Team ID
  *   Results    one row per logged match (written by this script)
  *   Email log  every email this script sends, or why it could not
  *
@@ -40,10 +40,12 @@ var TABS = {
   Members: ['Email', 'Name', 'Role', 'Team ID'],
   Results: ['Result ID', 'Season', 'Division', 'Match date', 'Home team', 'Away team', 'Winner',
             'Score (home first)', 'Status', 'Submitted by', 'Submitted at', 'Responded by',
-            'Responded at', 'Dispute reason'],
+            'Responded at', 'Dispute reason', 'Resolved by', 'Resolved at', 'Resolution note'],
   'Email log': ['Time', 'Kind', 'To', 'Subject', 'Result ID', 'Outcome']
 };
 var STATUSES = ['pending', 'confirmed', 'disputed', 'void'];
+// Columns added after the first release: setup() and resolveDispute add them to older sheets.
+var LATER_COLUMNS = { Results: ['Resolved by', 'Resolved at', 'Resolution note'] };
 var ROLES = ['captain', 'viewer', 'admin'];
 
 function UserError(message, code) {
@@ -85,7 +87,8 @@ var ACTIONS = {
   listTeams: { run: listTeams_, signedIn: true },
   listResults: { run: listResults_, signedIn: true },
   submitResult: { run: submitResult_, signedIn: true },
-  respond: { run: respond_, signedIn: true }
+  respond: { run: respond_, signedIn: true },
+  resolveDispute: { run: resolveDispute_, signedIn: true }
 };
 
 function json_(obj) {
@@ -488,6 +491,74 @@ function respond_(body, me) {
   return result.status;
 }
 
+// A league admin settles a disputed result: confirm it as logged, confirm it
+// with a corrected score, or void it so the winner can log it again.
+function resolveDispute_(body, me) {
+  if (me.role !== 'admin') fail_('Only league admins can resolve disputes.');
+  var decision = body.decision;
+  if (decision !== 'confirm' && decision !== 'correct' && decision !== 'void') fail_('Please choose confirm, correct or void.');
+  var note = text_(body.note).slice(0, 1000);
+  var corrected = null;
+  if (decision === 'correct') {
+    try { corrected = (body.sets || []).map(function (x) { return [x[0], x[1]]; }); }
+    catch (err) { fail_('Please enter scores for sets 1 and 2.'); }
+    scoreWinner(corrected); // throws a readable error if the score isn't valid
+  }
+  ensureColumns_('Results', LATER_COLUMNS.Results);
+
+  var result = withLock_(function () {
+    var r = getResults_().filter(function (x) { return x.id === text_(body.resultId); })[0];
+    if (!r) fail_('Result not found.');
+    if (r.status !== 'disputed') fail_('This result is no longer disputed (it is ' + r.status + ').');
+    if (me.teamId && (me.teamId === r.homeTeamId || me.teamId === r.awayTeamId)) {
+      fail_("You can't resolve a dispute involving your own team. Ask another league admin.");
+    }
+    var changes = { 'Resolved by': me.email, 'Resolved at': new Date().toISOString(), 'Resolution note': note };
+    r.previousSets = r.sets;
+    if (decision === 'void') {
+      r.status = 'void';
+    } else {
+      r.status = 'confirmed';
+      if (corrected) {
+        r.sets = corrected;
+        r.winnerTeamId = scoreWinner(corrected) === 'home' ? r.homeTeamId : r.awayTeamId;
+        changes['Score (home first)'] = scoreText_(corrected);
+        changes['Winner'] = r.winnerTeamId;
+      }
+    }
+    changes['Status'] = r.status;
+    updateRow_('Results', r._row, changes);
+    return r;
+  });
+
+  var settings = getSettings_();
+  var teams = getTeams_();
+  var name = function (id) { var t = teams.filter(function (x) { return x.id === id; })[0]; return t ? t.name : id; };
+  var home = name(result.homeTeamId), away = name(result.awayTeamId);
+  var heading, intro, subject;
+  if (result.status === 'void') {
+    subject = 'Result voided: ' + home + ' v ' + away;
+    heading = 'Disputed result voided';
+    intro = 'The league has voided this disputed result. It does not count, and the winning captain can log the match again.';
+  } else if (decision === 'correct') {
+    subject = 'Dispute resolved: ' + name(result.winnerTeamId) + ' won (score corrected)';
+    heading = 'Dispute resolved: score corrected';
+    intro = 'The league has corrected the score (originally logged as ' + scoreText_(result.previousSets) +
+      ') and confirmed the result. It now counts in the league table.';
+  } else {
+    subject = 'Dispute resolved: ' + name(result.winnerTeamId) + ' beat ' + name(result.winnerTeamId === result.homeTeamId ? result.awayTeamId : result.homeTeamId);
+    heading = 'Dispute resolved: result confirmed';
+    intro = 'The league has confirmed this result as it was logged. It now counts in the league table.';
+  }
+  if (note) intro += ' Note from the league: ' + note;
+  var captains = getMembers_().filter(function (m) {
+    return (m.teamId === result.homeTeamId || m.teamId === result.awayTeamId) && (m.role === 'captain' || m.role === 'admin');
+  }).map(function (m) { return m.email; });
+  sendEmail_('dispute_' + (result.status === 'void' ? 'void' : decision), captains.concat(settings.leagueEmails), subject,
+    resultEmail_(settings, teams, result, heading, intro, 'Resolved by a league admin.'), result.id);
+  return result.status;
+}
+
 function dayOffset_(days) {
   return Utilities.formatDate(new Date(Date.now() + days * 864e5), Session.getScriptTimeZone(), 'yyyy-MM-dd');
 }
@@ -513,6 +584,18 @@ function withLock_(fn) {
 function cell_(v) {
   var s = String(v === null || v === undefined ? '' : v);
   return s ? "'" + s : '';
+}
+
+// Adds any of these columns that an older sheet doesn't have yet.
+function ensureColumns_(tab, names) {
+  var sh = sheet_(tab);
+  var have = headersOf_(sh);
+  names.forEach(function (n) {
+    if (have.indexOf(n) < 0) {
+      sh.getRange(1, have.length + 1).setValue(n).setFontWeight('bold');
+      have.push(n);
+    }
+  });
 }
 
 function headersOf_(sh) {
@@ -676,6 +759,7 @@ function setup() {
       sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
       sh.setFrozenRows(1);
     } else {
+      if (LATER_COLUMNS[name]) ensureColumns_(name, LATER_COLUMNS[name]);
       var have = headersOf_(sh);
       var missing = headers.filter(function (h) { return have.indexOf(h) < 0; });
       if (missing.length) {
