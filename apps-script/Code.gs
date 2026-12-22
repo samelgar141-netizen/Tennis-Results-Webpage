@@ -618,9 +618,10 @@ function updateRow_(tab, row, values) {
 }
 
 // ---------------------------------------------------------------------------
-// Score rules: two sets, then a championship tiebreak at one set all
-// (first to 10 points, 2 clear). Same rules as js/scoring.js on the website;
-// tests/server checks the two agree.
+// Score rules: two sets, then a championship tiebreak at one set all, which
+// is recorded as 1-0 to the team that won it (it counts as one set and one
+// game). Same rules as js/scoring.js on the website; tests/server checks the
+// two agree.
 // ---------------------------------------------------------------------------
 
 function isValidSet_(h, a) {
@@ -629,8 +630,7 @@ function isValidSet_(h, a) {
 }
 
 function isValidTiebreak_(h, a) {
-  var hi = Math.max(h, a), lo = Math.min(h, a);
-  return hi >= 10 && hi - lo >= 2 && (hi === 10 || hi - lo === 2);
+  return (h === 1 && a === 0) || (h === 0 && a === 1);
 }
 
 // sets: [[home, away], ...] -> 'home' | 'away', or a readable error
@@ -654,12 +654,12 @@ function scoreWinner(sets) {
   if (sets.length !== 3) fail_('At one set all, please enter the championship tiebreak score.');
   var h = sets[2][0], a = sets[2][1];
   if (!isValidTiebreak_(h, a)) {
-    fail_('Championship tiebreak ' + h + '-' + a + " isn't valid: first to 10, 2 points clear (e.g. 10-8, 12-10).");
+    fail_('Championship tiebreak ' + h + '-' + a + " isn't valid: enter 1 for the team that won it and 0 for the other (1-0 or 0-1).");
   }
   return h > a ? 'home' : 'away';
 }
 
-// [[6,4],[3,6],[10,8]] <-> "6-4, 3-6, 10-8"
+// [[6,4],[3,6],[1,0]] <-> "6-4, 3-6, 1-0"
 function scoreText_(sets) {
   return sets.map(function (s) { return s[0] + '-' + s[1]; }).join(', ');
 }
@@ -671,7 +671,11 @@ function parseScore_(text) {
     var m = /^(\d{1,2})\s*[-–]\s*(\d{1,2})$/.exec(p);
     return m ? [Number(m[1]), Number(m[2])] : null;
   });
-  return sets.length && sets.every(Boolean) ? sets : null;
+  if (!sets.length || !sets.every(Boolean)) return null;
+  // Results logged before tiebreaks were scored 1-0 (e.g. "10-8") count as 1-0.
+  var tb = sets[2];
+  if (tb && tb[0] !== tb[1] && Math.max(tb[0], tb[1]) > 1) sets[2] = tb[0] > tb[1] ? [1, 0] : [0, 1];
+  return sets;
 }
 
 // ---------------------------------------------------------------------------
@@ -857,7 +861,7 @@ function loadTestData() {
 
   var season = getSettings_().currentSeason;
   var day = function (n) { return dayOffset_(-n); };
-  [['test-north', 'test-south', [[6, 4], [6, 3]], 10], ['test-east', 'test-north', [[4, 6], [6, 3], [10, 7]], 6]].forEach(function (m) {
+  [['test-north', 'test-south', [[6, 4], [6, 3]], 10], ['test-east', 'test-north', [[4, 6], [6, 3], [1, 0]], 6]].forEach(function (m) {
     var winner = scoreWinner(m[2]) === 'home' ? m[0] : m[1];
     appendRow_('Results', {
       'Result ID': Utilities.getUuid(), 'Season': season, 'Division': 'Test Division 1', 'Match date': day(m[3]),

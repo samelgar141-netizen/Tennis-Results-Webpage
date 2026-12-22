@@ -16,7 +16,7 @@ async function signIn(email) {
   await page.fill('#email', email);
   await page.click('form:not([hidden]) button[type=submit]');
   await page.waitForSelector('#code:visible');
-  const code = await page.evaluate((e) => JSON.parse(localStorage.getItem('tennis-demo-v3')).codes[e], email);
+  const code = await page.evaluate((e) => JSON.parse(localStorage.getItem('tennis-demo-v4')).codes[e], email);
   await page.fill('#code', code);
   await page.click('form:not([hidden]) button[type=submit]');
   await page.waitForSelector('.topbar');
@@ -70,6 +70,13 @@ test('results page shows the table and only confirmed matches', async () => {
   await page.waitForSelector('.standings');
   const rows = await page.$$eval('.standings tbody tr', (trs) => trs.map((tr) => tr.querySelector('.team').textContent));
   assert.equal(rows.length, 4);
+  const head = await page.$$eval('.standings thead th', (th) => th.map((x) => x.textContent));
+  assert.deepEqual(head.slice(2), ['P', 'W', 'L', '±S', '±G', 'Pts', 'Form']);
+  const fits = await page.$eval('.table-wrap', (w) => w.scrollWidth <= w.clientWidth);
+  assert.ok(fits, 'the whole table fits without scrolling sideways');
+  const pts = await page.$$eval('.standings tbody .pts', (td) => td.map((x) => Number(x.textContent)));
+  assert.deepEqual(pts, [...pts].sort((a, b) => b - a), 'ranked by points');
+  assert.match(await page.textContent('.points-key'), /5 for a 2–0 win, 4 for a 2–1 win, 2 for a 1–2 loss, 1 for a 0–2 loss/);
   assert.equal(await page.$$eval('.match.status-pending', (m) => m.length), 0, 'pending hidden by default');
   await page.click('.switch');
   assert.ok(await page.$('.match.status-pending'), 'pending shown with the toggle');
@@ -95,20 +102,22 @@ test('invalid scores are explained and the tiebreak opens only at one set all', 
   assert.equal(await page.isDisabled('input[data-set="2"][data-side="0"]'), true);
   await typeScore([[6, 4], [3, 6]]);
   assert.equal(await page.isDisabled('input[data-set="2"][data-side="0"]'), false);
-  assert.match(await page.textContent('.verdict'), /enter the championship tiebreak/);
+  assert.match(await page.textContent('.verdict'), /enter 1 in the TB box/);
   await page.fill('input[data-set="2"][data-side="0"]', '10');
   await page.fill('input[data-set="2"][data-side="1"]', '9');
-  assert.match(await page.textContent('.verdict'), /first to 10, 2 points clear/);
+  assert.match(await page.textContent('.verdict'), /enter 1 for the team that won it/);
+  await page.fill('input[data-set="2"][data-side="0"]', '1');
+  assert.equal(await page.inputValue('input[data-set="2"][data-side="1"]'), '0', 'the other TB box fills in');
+  assert.match(await page.textContent('.verdict'), /Win for Sutton/);
 });
 
 test('the winning captain logs a win and the loser is emailed', async () => {
-  await page.fill('input[data-set="2"][data-side="1"]', '7');
   assert.match(await page.textContent('.verdict'), /Win for Sutton Tennis Club/);
   await shot('log');
   await page.click('.log-card button[type=submit]');
   await page.waitForSelector('.success');
   assert.match(await page.textContent('.success'), /emailed Hillview Racquets's captain/);
-  const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v3')).inbox);
+  const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v4')).inbox);
   assert.equal(inbox[0].to, 'captain@hillview.demo');
   assert.match(inbox[0].subject, /Please confirm: Sutton Tennis Club beat Hillview Racquets/);
 });
@@ -141,7 +150,7 @@ test('the winner sees it waiting; the loser confirms it and the league is told',
   await page.click('.match-actions button:has-text("Confirm result")');
   await page.waitForSelector('.toast-info.show');
   assert.equal(await page.$('.nav-link .badge-count'), null);
-  const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v3')).inbox);
+  const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v4')).inbox);
   assert.deepEqual(inbox.slice(0, 2).map((m) => m.to).sort(), ['captain@sutton.demo', 'league@league.demo']);
   await page.click('.nav-link:has-text("Results")');
   await page.waitForSelector('.standings');
@@ -173,13 +182,13 @@ test('a league admin resolves a dispute by correcting the score', async () => {
   assert.match(await page.textContent('.dispute-reason'), /second set was 6-2/);
 
   await page.click('.match-actions button:has-text("Correct score")');
-  // Prefilled with the logged score (Hillview home, 6-3 3-6 10-6); change it to an Oakfield win.
-  assert.equal(await page.inputValue('.resolve-panel input[data-side="0"][data-set="2"]'), '10');
+  // Prefilled with the logged score (Hillview home, 6-3 3-6 1-0); change it to an Oakfield win.
+  assert.equal(await page.inputValue('.resolve-panel input[data-side="0"][data-set="2"]'), '1');
   await page.fill('.resolve-panel input[data-side="0"][data-set="1"]', '2');
   await page.fill('.resolve-panel input[data-side="1"][data-set="1"]', '6');
   assert.match(await page.textContent('.resolve-panel .verdict'), /Win for Hillview/);
-  await page.fill('.resolve-panel input[data-side="0"][data-set="2"]', '6');
-  await page.fill('.resolve-panel input[data-side="1"][data-set="2"]', '10');
+  await page.fill('.resolve-panel input[data-side="1"][data-set="2"]', '1'); // fills Hillview's box with 0
+  assert.equal(await page.inputValue('.resolve-panel input[data-side="0"][data-set="2"]'), '0');
   assert.match(await page.textContent('.resolve-panel .verdict'), /Win for Oakfield/);
   await page.fill('.resolve-panel textarea', 'Agreed with both captains');
   await shot('resolve-dispute');
@@ -188,12 +197,12 @@ test('a league admin resolves a dispute by correcting the score', async () => {
   assert.match(await page.textContent('.empty-line'), /No disputes to resolve/);
   assert.equal(await page.$('.nav-link .badge-count'), null);
 
-  const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v3')).inbox);
+  const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v4')).inbox);
   const sent = inbox.filter((m) => /score corrected/.test(m.subject));
   assert.deepEqual(sent.map((m) => m.to).sort(), ['captain@hillview.demo', 'captain@oakfield.demo', 'league@league.demo']);
   await page.click('.nav-link:has-text("Results")');
   await page.waitForSelector('.standings');
-  const match = await page.$$eval('.match', (ms) => ms.find((m) => /Hillview/.test(m.textContent) && /Oakfield/.test(m.textContent) && /10/.test(m.textContent))?.querySelector('.is-winner')?.textContent);
+  const match = await page.$$eval('.match', (ms) => ms.find((m) => /Hillview/.test(m.textContent) && /Oakfield/.test(m.textContent) && m.querySelectorAll('.sb-tb').length)?.querySelector('.is-winner')?.textContent);
   assert.match(match, /Oakfield/);
 });
 
@@ -205,6 +214,8 @@ test('mobile layout and no page errors', async () => {
   await page.waitForSelector('.standings');
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert.ok(overflow <= 0, `page scrolls sideways by ${overflow}px`);
+  assert.ok(await page.$eval('.table-wrap', (w) => w.scrollWidth <= w.clientWidth), 'table (with Pts) fits on a phone');
+  assert.ok(await page.isVisible('.standings thead .pts'));
   await shot('mobile-results');
   await page.goto(BASE + '#/log');
   await page.waitForSelector('#opponent');

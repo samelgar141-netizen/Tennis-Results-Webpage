@@ -2,7 +2,7 @@ import { config } from './config.js';
 import { createAppsScriptApi } from './api/appsscript.js';
 import { createDemoApi } from './api/demo.js';
 import { h, icon, formatDate, todayIso, initials, toast, busy } from './dom.js';
-import { validateScore, isValidSet } from './scoring.js';
+import { validateScore, isValidSet, POINTS } from './scoring.js';
 import { computeStandings } from './standings.js';
 
 const api = config.appsScriptUrl ? createAppsScriptApi(config) : createDemoApi();
@@ -325,7 +325,10 @@ function renderResults(main) {
     h('div', { class: 'results-grid' },
       h('section', { class: 'card', 'aria-labelledby': 'table-title' },
         h('div', { class: 'card-head' }, h('h2', { id: 'table-title' }, state.division ? `${state.division} table` : 'League table')),
-        standingsTable(standings)),
+        standingsTable(standings),
+        h('p', { class: 'points-key' }, h('strong', {}, 'Points: '),
+          `${POINTS.won20} for a 2–0 win, ${POINTS.won21} for a 2–1 win, ${POINTS.lost21} for a 1–2 loss, ${POINTS.lost20} for a 0–2 loss. `,
+          'Ties are split on set difference, then game difference. A championship tiebreak counts as one set and one game.')),
       h('section', { class: 'card', 'aria-labelledby': 'matches-title' },
         h('div', { class: 'card-head' },
           h('h2', { id: 'matches-title' }, 'Matches'),
@@ -345,17 +348,30 @@ function standingsTable(rows) {
     h('table', { class: 'standings' },
       h('thead', {}, h('tr', {},
         h('th', { scope: 'col', class: 'num' }, '#'), h('th', { scope: 'col' }, 'Team'),
-        h('th', { scope: 'col', class: 'num', title: 'Played' }, 'P'), h('th', { scope: 'col', class: 'num', title: 'Won' }, 'W'),
-        h('th', { scope: 'col', class: 'num', title: 'Lost' }, 'L'), h('th', { scope: 'col', class: 'num hide-sm', title: 'Sets won–lost' }, 'Sets'),
-        h('th', { scope: 'col', class: 'num', title: 'Set difference' }, '±S'), h('th', { scope: 'col', class: 'num hide-sm', title: 'Game difference' }, '±G'),
+        h('th', { scope: 'col', class: 'num', title: 'Played' }, 'P'), h('th', { scope: 'col', class: 'num hide-sm', title: 'Won' }, 'W'),
+        h('th', { scope: 'col', class: 'num hide-sm', title: 'Lost' }, 'L'),
+        h('th', { scope: 'col', class: 'num', title: 'Set difference' }, '±S'),
+        h('th', { scope: 'col', class: 'num', title: 'Game difference' }, '±G'), h('th', { scope: 'col', class: 'num pts', title: 'Points' }, 'Pts'),
         h('th', { scope: 'col', class: 'hide-sm' }, 'Form'))),
       h('tbody', {}, rows.map((r) => h('tr', { class: r.teamId === mine ? 'is-mine' : null },
         h('td', { class: 'num pos' }, r.position),
         h('th', { scope: 'row', class: 'team' }, r.name),
-        h('td', { class: 'num' }, r.played), h('td', { class: 'num strong' }, r.won), h('td', { class: 'num' }, r.lost),
-        h('td', { class: 'num hide-sm' }, `${r.setsFor}–${r.setsAgainst}`),
-        h('td', { class: 'num' }, signed(r.setDiff)), h('td', { class: 'num hide-sm' }, signed(r.gameDiff)),
+        h('td', { class: 'num' }, r.played), h('td', { class: 'num hide-sm' }, r.won), h('td', { class: 'num hide-sm' }, r.lost),
+        h('td', { class: 'num', title: `Sets won–lost: ${r.setsFor}–${r.setsAgainst}` }, signed(r.setDiff)),
+        h('td', { class: 'num', title: `Games won–lost: ${r.gamesFor}–${r.gamesAgainst}` }, signed(r.gameDiff)),
+        h('td', { class: 'num pts' }, r.points),
         h('td', { class: 'hide-sm' }, h('span', { class: 'form' }, r.form.map((f) => h('span', { class: `form-dot form-${f}`, title: f === 'W' ? 'Won' : 'Lost' }, f)))))))));
+}
+
+// The championship tiebreak is scored 1-0: typing 1 (or 0) in one team's TB
+// box fills in the other team's box.
+function linkTiebreak(inputs) {
+  const [a, b] = [inputs[0][2], inputs[1][2]];
+  for (const [box, other] of [[a, b], [b, a]]) {
+    box.addEventListener('input', () => {
+      if (box.value === '1' || box.value === '0') other.value = box.value === '1' ? '0' : '1';
+    });
+  }
 }
 
 const STATUS_LABEL = { pending: 'Awaiting confirmation', confirmed: 'Confirmed', disputed: 'Disputed' };
@@ -415,12 +431,13 @@ function renderLog(main) {
 
   // Scoreboard input: rows are home/away, columns set 1, set 2, tiebreak.
   const inputs = [0, 1].map((side) => [0, 1, 2].map((set) => h('input', {
-    type: 'number', inputmode: 'numeric', min: '0', max: set === 2 ? '99' : '7', class: 'score-input',
+    type: 'number', inputmode: 'numeric', min: '0', max: set === 2 ? '1' : '7', class: 'score-input',
     'aria-label': `${set === 2 ? 'Championship tiebreak' : `Set ${set + 1}`}, ${side === 0 ? 'home' : 'away'} team`,
     disabled: set === 2, dataset: { side: String(side), set: String(set) }
   })));
   const nameCells = [h('span', { class: 'sb-name' }), h('span', { class: 'sb-name' })];
-  const tbHead = h('span', { class: 'sb-score sb-tb-head is-off', title: 'Championship tiebreak: only at one set all' }, 'TB');
+  const tbHead = h('span', { class: 'sb-score sb-tb-head is-off', title: 'Championship tiebreak: only at one set all. 1 for the winner, 0 for the loser.' }, 'TB');
+  linkTiebreak(inputs);
   const scoreGrid = h('div', { class: 'scoreboard scoreboard-input' },
     h('div', { class: 'sb-row sb-head' }, h('span', { class: 'sb-team' }), h('span', { class: 'sb-score' }, 'Set 1'), h('span', { class: 'sb-score' }, 'Set 2'), tbHead),
     [0, 1].map((side) => h('div', { class: 'sb-row' }, h('span', { class: 'sb-team' }, nameCells[side]), inputs[side])));
@@ -477,7 +494,7 @@ function renderLog(main) {
           text = `That's a win for ${teamName(winnerId)}. The winning captain logs the result, and you'll be asked to confirm it.`;
         }
       } catch (e) { kind = 'error'; text = e.message; }
-    } else if (tbOpen && sets && sets.length === 2) text = 'One set all: enter the championship tiebreak (first to 10, 2 clear).';
+    } else if (tbOpen && sets && sets.length === 2) text = 'One set all: enter 1 in the TB box for the team that won the championship tiebreak.';
     summary.className = `verdict verdict-${kind}`;
     summary.replaceChildren(icon(kind === 'win' ? 'checkCircle' : kind === 'idle' ? 'ball' : 'alert'), h('span', {}, text));
     submit.disabled = !(ok && form.date);
@@ -490,7 +507,7 @@ function renderLog(main) {
       h('label', { class: 'field' }, h('span', {}, 'Match date'), date)),
     h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Venue'), venue),
     h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Score'), scoreGrid,
-      h('p', { class: 'hint' }, 'Best of two sets. At one set all, a championship tiebreak (first to 10, 2 clear) decides the match.')),
+      h('p', { class: 'hint' }, 'Best of two sets. At one set all, a championship tiebreak decides the match: enter it as 1–0 to the team that won it, not the points.')),
     summary,
     h('div', { class: 'form-foot' }, submit));
   formEl.addEventListener('input', update);
@@ -601,10 +618,11 @@ function disputeCard(r) {
 
   // Score editor for "correct the score", home team first, prefilled with what was logged.
   const inputs = [0, 1].map((side) => [0, 1, 2].map((set) => h('input', {
-    type: 'number', inputmode: 'numeric', min: '0', max: '99', class: 'score-input',
+    type: 'number', inputmode: 'numeric', min: '0', max: set === 2 ? '1' : '7', class: 'score-input',
     'aria-label': `${set === 2 ? 'Championship tiebreak' : `Set ${set + 1}`}, ${side === 0 ? 'home' : 'away'} team`,
     value: r.sets[set] ? String(r.sets[set][side]) : '', dataset: { side: String(side), set: String(set) }
   })));
+  linkTiebreak(inputs);
   const verdict = h('div', { class: 'verdict', role: 'status', 'aria-live': 'polite' });
   const editor = h('div', { class: 'field resolve-score' },
     h('span', { class: 'field-label' }, 'Correct score (home team first)'),

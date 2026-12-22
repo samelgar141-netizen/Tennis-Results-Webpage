@@ -3,7 +3,7 @@
 // rules in apps-script/Code.gs so the site can be tried without a server.
 import { validateScore } from '../scoring.js';
 
-const KEY = 'tennis-demo-v3'; // bump when the sample data changes
+const KEY = 'tennis-demo-v4'; // bump when the sample data changes
 const SESSION_KEY = 'tennis-demo-session';
 const year = String(new Date().getFullYear());
 const daysAgo = (n) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
@@ -32,19 +32,19 @@ function seed() {
   };
   const results = [
     r(40, 'sutton', 'oakfield', [[6, 3], [6, 4]]),
-    r(38, 'hillview', 'parkside', [[4, 6], [6, 3], [10, 7]]),
+    r(38, 'hillview', 'parkside', [[4, 6], [6, 3], [1, 0]]),
     r(33, 'oakfield', 'hillview', [[7, 5], [6, 2]]),
-    r(31, 'parkside', 'sutton', [[3, 6], [7, 6], [8, 10]]),
+    r(31, 'parkside', 'sutton', [[3, 6], [7, 6], [0, 1]]),
     r(26, 'sutton', 'hillview', [[6, 1], [6, 2]]),
-    r(24, 'parkside', 'oakfield', [[6, 4], [4, 6], [12, 10]]),
+    r(24, 'parkside', 'oakfield', [[6, 4], [4, 6], [1, 0]]),
     r(19, 'hillview', 'sutton', [[7, 6], [6, 4]]),
-    r(12, 'oakfield', 'parkside', [[2, 6], [6, 4], [10, 5]]),
+    r(12, 'oakfield', 'parkside', [[2, 6], [6, 4], [1, 0]]),
     r(4, 'oakfield', 'sutton', [[6, 4], [7, 5]], 'pending'),
-    r(9, 'hillview', 'oakfield', [[6, 3], [3, 6], [10, 6]], 'disputed', { disputeReason: 'The second set was 6-2 to us, not 3-6.' }),
+    r(9, 'hillview', 'oakfield', [[6, 3], [3, 6], [1, 0]], 'disputed', { disputeReason: 'The second set was 6-2 to us, not 3-6.' }),
     r(35, 'riverside', 'elmwood', [[6, 2], [6, 4]]),
-    r(28, 'kingsway', 'riverside', [[6, 7], [6, 3], [10, 8]]),
+    r(28, 'kingsway', 'riverside', [[6, 7], [6, 3], [1, 0]]),
     r(21, 'elmwood', 'kingsway', [[6, 0], [6, 3]]),
-    r(14, 'riverside', 'kingsway', [[4, 6], [6, 4], [10, 4]])
+    r(14, 'riverside', 'kingsway', [[4, 6], [6, 4], [1, 0]])
   ];
   return { teams, members, results, codes: {}, inbox: [] };
 }

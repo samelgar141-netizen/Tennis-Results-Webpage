@@ -1,5 +1,5 @@
-// League scoring rules: two sets, then a championship tiebreak at one set all
-// (first to 10 points, 2 clear). The server (apps-script/Code.gs, scoreWinner)
+// League scoring rules: two sets, then a championship tiebreak at one set all,
+// recorded as 1-0 to the team that won it. The server (apps-script/Code.gs, scoreWinner)
 // enforces exactly the same rules; this copy gives instant feedback in the
 // form. tests/server/code.test.mjs checks they agree.
 
@@ -10,8 +10,7 @@ export function isValidSet(h, a) {
 }
 
 export function isValidTiebreak(h, a) {
-  const hi = Math.max(h, a), lo = Math.min(h, a);
-  return hi >= 10 && hi - lo >= 2 && (hi === 10 || hi - lo === 2);
+  return (h === 1 && a === 0) || (h === 0 && a === 1);
 }
 
 // sets: [[home, away], [home, away], [home, away]?] -> { winner: 'home' | 'away' }
@@ -36,15 +35,23 @@ export function validateScore(sets) {
   if (sets.length !== 3) throw new Error('At one set all, please enter the championship tiebreak score.');
   const [h, a] = sets[2];
   if (!isValidTiebreak(h, a)) {
-    throw new Error(`Championship tiebreak ${h}-${a} isn't valid: first to 10, 2 points clear (e.g. 10-8, 12-10).`);
+    throw new Error(`Championship tiebreak ${h}-${a} isn't valid: enter 1 for the team that won it and 0 for the other (1-0 or 0-1).`);
   }
   return { winner: h > a ? 'home' : 'away' };
 }
 
-// Sets from one side's point of view, e.g. [[6,4],[3,6],[10,8]] -> "6–4 3–6 [10–8]"
+// Sets from one side's point of view, e.g. [[6,4],[3,6],[1,0]] -> "6–4 3–6 [1–0]"
 export function formatScore(sets, { flip = false } = {}) {
   return sets.map((s, i) => {
     const [x, y] = flip ? [s[1], s[0]] : s;
     return i === 2 ? `[${x}–${y}]` : `${x}–${y}`;
   }).join('  ');
+}
+
+// League points for one match, from the sets each side won:
+// 2-0 win 5, 2-1 win 4, 1-2 loss 2, 0-2 loss 1.
+export const POINTS = { won20: 5, won21: 4, lost21: 2, lost20: 1 };
+export function matchPoints(setsWon, setsLost) {
+  if (setsWon > setsLost) return setsLost === 0 ? POINTS.won20 : POINTS.won21;
+  return setsWon === 0 ? POINTS.lost20 : POINTS.lost21;
 }
