@@ -318,3 +318,53 @@ test('server and website agree on every score', () => {
   }
   assert.ok(checked > 100000);
 });
+
+describe('test data', () => {
+  const snapshot = () => Object.fromEntries(['Settings', 'Teams', 'Members', 'Results'].map((t) => [t, JSON.stringify(gas.sheet(t).rows)]));
+
+  test('loadTestData sets up a playable test league for the owner', () => {
+    gas.context.loadTestData();
+    const teams = gas.sheet('Teams').objects().filter((t) => t['Team ID'].startsWith('test-'));
+    assert.equal(teams.length, 4);
+    assert.ok(teams.every((t) => t.Active === true));
+    const members = gas.sheet('Members').objects().filter((m) => m.Email.includes('+test-'));
+    assert.deepEqual(members.map((m) => m.Email).sort(), ['owner+test-east@example.com', 'owner+test-north@example.com',
+      'owner+test-south@example.com', 'owner+test-viewer@example.com', 'owner+test-west@example.com']);
+    const settings = Object.fromEntries(gas.sheet('Settings').objects().map((r) => [r.Setting, r.Value]));
+    assert.equal(settings['League name'], 'Test Tennis League');
+    assert.equal(settings['League emails'], 'owner+test-league@example.com');
+
+    // The test captains can use the site end to end.
+    const north = signIn(gas, 'owner+test-north@example.com');
+    const results = ok(gas.call('listResults', { token: north, season: '2026' })).filter((r) => r.homeTeamId.startsWith('test-'));
+    assert.equal(results.length, 2);
+    assert.ok(results.every((r) => r.status === 'confirmed'));
+    const id = ok(gas.call('submitResult', { token: north, opponentId: 'test-east', venue: 'home', matchDate: daysAgo(1), sets: [[6, 1], [6, 1]] }));
+    ok(gas.call('respond', { token: signIn(gas, 'owner+test-east@example.com'), resultId: id, decision: 'confirm' }));
+    assert.throws(() => gas.context.loadTestData(), /already loaded/);
+  });
+
+  test('clearTestData removes every trace and keeps the real league', () => {
+    const real = ok(win(signIn(gas, 'captain.sutton@example.com'))); // a real result
+    const before = snapshot();
+    const realLog = gas.sheet('Email log').rows.length;
+    gas.context.loadTestData();
+    clock += 61e3;
+    const north = signIn(gas, 'owner+test-north@example.com');
+    const id = ok(gas.call('submitResult', { token: north, opponentId: 'test-south', venue: 'away', matchDate: daysAgo(1), sets: [[3, 6], [2, 6]] }));
+    ok(gas.call('respond', { token: signIn(gas, 'owner+test-south@example.com'), resultId: id, decision: 'dispute', reason: 'test' }));
+    gas.sheet('Settings').rows.push(gas.sheet('Settings').rows.splice(1, 1)[0]); // organiser reorders a row
+
+    gas.context.clearTestData();
+    const after = snapshot();
+    assert.equal(after.Teams, before.Teams);
+    assert.equal(after.Members, before.Members);
+    assert.equal(after.Results, before.Results);
+    const settings = (rows) => JSON.stringify(JSON.parse(rows).slice(1).map((r) => [r[0], String(r[1])]).sort());
+    assert.equal(settings(after.Settings), settings(before.Settings));
+    assert.equal(gas.sheet('Email log').rows.length, realLog, 'only test emails removed from the log');
+    assert.equal(gas.sheet('Results').objects()[0]['Result ID'], real);
+    err(gas.call('listTeams', { token: north }), /sign-in has expired/); // everyone signed out
+    gas.context.loadTestData(); // and it can be loaded again
+  });
+});
