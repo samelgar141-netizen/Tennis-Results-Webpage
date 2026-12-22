@@ -36,6 +36,10 @@ const typeScore = async (sets) => {
 before(async () => {
   browser = await chromium.launch();
   page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  // Always run in demo mode, whatever the live site's js/config.js says.
+  await page.route('**/js/config.js', (route) => route.fulfill({
+    contentType: 'text/javascript', body: "export const config = { appsScriptUrl: '', leagueName: 'Tennis League' };"
+  }));
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   await page.goto(BASE);
