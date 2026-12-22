@@ -3,7 +3,7 @@
 // rules in apps-script/Code.gs so the site can be tried without a server.
 import { validateScore } from '../scoring.js';
 
-const KEY = 'tennis-demo-v2';
+const KEY = 'tennis-demo-v3'; // bump when the sample data changes
 const SESSION_KEY = 'tennis-demo-session';
 const year = String(new Date().getFullYear());
 const daysAgo = (n) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
@@ -17,6 +17,7 @@ function seed() {
   ].map(([id, name, division]) => ({ id, name, division, active: true }));
   const members = [
     ...teams.map((t) => ({ email: `captain@${t.id}.demo`, fullName: `${t.name.split(' ')[0]} Captain`, role: 'captain', teamId: t.id })),
+    { email: 'admin@league.demo', fullName: 'League Secretary', role: 'admin', teamId: null },
     { email: 'viewer@league.demo', fullName: 'League Member', role: 'viewer', teamId: null }
   ];
   let n = 0;
@@ -61,7 +62,7 @@ function save(db) { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch
 const wait = () => new Promise((r) => setTimeout(r, 250));
 const norm = (e) => String(e || '').trim().toLowerCase();
 const fail = (m) => { throw new Error(m); };
-const strip = ({ submittedBy, ...rest }) => rest;
+const strip = ({ submittedBy, resolvedBy, resolutionNote, ...rest }) => rest;
 
 export function createDemoApi() {
   let listeners = [];
@@ -76,7 +77,7 @@ export function createDemoApi() {
 
   return {
     isDemo: true,
-    demoAccounts: () => load().members.map((m) => ({ email: m.email, label: m.role === 'captain' ? team(load(), m.teamId).name : 'Viewer (no team)' })),
+    demoAccounts: () => load().members.map((m) => ({ email: m.email, label: m.teamId ? team(load(), m.teamId).name : m.role === 'admin' ? 'League admin' : 'Viewer (no team)' })),
     demoInbox: () => load().inbox,
     resetDemo() { try { localStorage.removeItem(KEY); localStorage.removeItem(SESSION_KEY); } catch { /* ignore */ } },
 
@@ -177,6 +178,33 @@ export function createDemoApi() {
       const subject = `Result ${r.status}: ${team(db, r.winnerTeamId).name} beat ${team(db, loser).name}`;
       mail(db, 'league@league.demo', subject, `${team(db, loser).name} have ${r.status} this result.${r.disputeReason ? ` Reason: ${r.disputeReason}` : ''}`);
       db.members.filter((x) => x.teamId === r.winnerTeamId).forEach((x) => mail(db, x.email, subject, `${team(db, loser).name} ${r.status} your result.`));
+      save(db);
+      return r.status;
+    },
+
+    async resolveDispute(resultId, decision, { sets, note } = {}) {
+      await wait();
+      const db = load(); const m = me(db);
+      if (!m) fail('You are not on the league members list.');
+      if (m.role !== 'admin') fail('Only league admins can resolve disputes.');
+      if (!['confirm', 'correct', 'void'].includes(decision)) fail('Please choose confirm, correct or void.');
+      const r = db.results.find((x) => x.id === resultId) || fail('Result not found.');
+      if (r.status !== 'disputed') fail(`This result is no longer disputed (it is ${r.status}).`);
+      if (m.teamId && [r.homeTeamId, r.awayTeamId].includes(m.teamId)) fail("You can't resolve a dispute involving your own team. Ask another league admin.");
+      if (decision === 'correct') {
+        const { winner } = validateScore(sets);
+        r.sets = sets;
+        r.winnerTeamId = winner === 'home' ? r.homeTeamId : r.awayTeamId;
+      }
+      r.status = decision === 'void' ? 'void' : 'confirmed';
+      r.resolvedBy = m.email;
+      r.resolutionNote = String(note || '').trim().slice(0, 1000) || null;
+      const subject = r.status === 'void'
+        ? `Result voided: ${team(db, r.homeTeamId).name} v ${team(db, r.awayTeamId).name}`
+        : `Dispute resolved: ${team(db, r.winnerTeamId).name} won${decision === 'correct' ? ' (score corrected)' : ''}`;
+      const body = `${r.status === 'void' ? 'The league voided this result.' : 'The league confirmed this result.'}${r.resolutionNote ? ` Note: ${r.resolutionNote}` : ''}`;
+      db.members.filter((x) => [r.homeTeamId, r.awayTeamId].includes(x.teamId)).forEach((x) => mail(db, x.email, subject, body));
+      mail(db, 'league@league.demo', subject, body);
       save(db);
       return r.status;
     }

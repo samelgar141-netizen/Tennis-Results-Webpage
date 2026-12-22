@@ -5,6 +5,7 @@ A members-only website for a tennis league. It's hosted free on GitHub Pages, an
 - **Sign in:** only emails on the league's members list can sign in. Each person gets a one-time code by email, so there are no passwords.
 - **Log a win:** the **winning captain** enters the score: two sets, plus a championship tiebreak at one set all.
 - **Confirm:** the **losing captain** is emailed and confirms the result, or disputes it with a reason. The league is emailed either way.
+- **Resolve disputes:** a **league admin** opens the **Disputes** page and confirms the result as logged, corrects the score, or voids it. Both captains and the league are emailed the outcome.
 - **Results:** confirmed results go straight into each division's league table, alongside a list of matches.
 
 To try it without setting anything up, open the site while `js/config.js` is empty. It runs in **demo mode** with sample teams and results.
@@ -71,7 +72,7 @@ Do this signed in to the Google account that the emails should come from, ideall
   - **Active:** ticked. Untick it to hide a team from the opponent list.
 - **Members:** everyone who may sign in.
   - **Email**, and **Name**.
-  - **Role:** `captain` logs and confirms results; `viewer` only sees results; `admin` is the same as captain.
+  - **Role:** `captain` logs and confirms results; `viewer` only sees results; `admin` can also resolve disputes on the site's **Disputes** page (give an admin a Team ID if they also captain a team; they can't resolve disputes involving their own team).
   - **Team ID:** required for captains.
 
 Optional: in the script editor, run **`sendTestEmail`** to check that email works. It sends a test email to you.
@@ -109,16 +110,16 @@ Paste in the new `Code.gs` and save. Then go to **Deploy → Manage deployments*
 
 ## Running the league
 
-Everything is done in the Google Sheet; no code needed.
+Everything is done in the Google Sheet (no code needed), apart from disputes, which admins can also resolve on the site.
 
 - **People:** add or delete rows on **Members**. Changes take effect on the member's next click.
 - **Teams:** edit **Teams**. Renaming is fine; changing a Team ID isn't, once it has results.
-- **Disputes:** on **Results**, either:
+- **Disputes:** the easiest way is the site's **Disputes** page, signed in as an `admin`: confirm as logged, correct the score, or void, with an optional note. Both captains and the League emails get the outcome, and the result row records who resolved it, when, and the note. You can also do it by hand on **Results**, but then nobody is emailed:
   - correct the **Score** (home team first, e.g. `6-4, 3-6, 10-8`) and set **Status** to `confirmed`; the winner follows the score; or
   - set **Status** to `void` so the winning captain can log it again.
 - **New season:** change **Current season** on **Settings**. Old seasons stay viewable from the season picker on the site.
 - **Did an email go out?** See the **Email log** tab. A result is always saved, even if an email fails.
-- **Who did what:** every result row records who submitted and who responded, and when.
+- **Who did what:** every result row records who submitted, who responded and who resolved any dispute, and when.
 
 Keep the Sheet private: it holds members' email addresses. Anyone you share it with as an editor can change results, so only share it with league organisers.
 

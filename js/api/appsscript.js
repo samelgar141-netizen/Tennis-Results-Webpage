@@ -69,6 +69,7 @@ export function createAppsScriptApi({ appsScriptUrl }) {
     listTeams: () => call('listTeams'),
     listResults: (season) => call('listResults', { season }),
     submitResult: ({ opponentId, venue, matchDate, sets }) => call('submitResult', { opponentId, venue, matchDate, sets }),
-    respond: (resultId, decision, reason) => call('respond', { resultId, decision, reason: reason || '' })
+    respond: (resultId, decision, reason) => call('respond', { resultId, decision, reason: reason || '' }),
+    resolveDispute: (resultId, decision, { sets, note } = {}) => call('resolveDispute', { resultId, decision, sets, note: note || '' })
   };
 }
