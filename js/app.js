@@ -148,7 +148,7 @@ function renderSignIn() {
     h('section', { class: 'signin-hero' },
       courtArt(),
       h('div', { class: 'signin-hero-inner' },
-        h('div', { class: 'brand brand-light' }, h('span', { class: 'brand-mark' }, icon('ball')), config.leagueName),
+        h('div', { class: 'brand brand-light' }, crest(), h('span', { class: 'brand-name' }, config.leagueName)),
         h('h1', {}, 'Every result, ', h('span', { class: 'accent' }, 'confirmed'), '.'),
         h('p', {}, 'Winning captains log the score, losing captains confirm it, and the league table updates itself.'),
         h('ul', { class: 'hero-points' },
@@ -184,6 +184,25 @@ function courtArt() {
   return svg;
 }
 
+function crest() {
+  return h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, icon('ball'));
+}
+
+// Every page: a full-width title band, then the page itself.
+function pageHero({ eyebrow, title, lede, actions }) {
+  return h('section', { class: 'hero' },
+    h('div', { class: 'container hero-inner' },
+      h('div', { class: 'hero-text' },
+        eyebrow ? h('p', { class: 'eyebrow' }, eyebrow) : null,
+        h('h1', {}, title),
+        lede ? h('p', { class: 'lede' }, lede) : null),
+      actions ? h('div', { class: 'page-actions' }, actions) : null));
+}
+
+function setPage(main, hero, ...body) {
+  main.replaceChildren(...[hero, h('div', { class: 'container page-body' }, ...body.filter(Boolean))].filter(Boolean));
+}
+
 // ---------------------------------------------------------------------------
 // App shell
 // ---------------------------------------------------------------------------
@@ -211,19 +230,28 @@ function renderShell(view, renderView) {
     }
   }, initials(p.fullName || p.email));
 
-  const main = h('main', { id: 'main', class: 'container', tabindex: '-1' });
-  root.replaceChildren(
+  const main = h('main', { id: 'main', tabindex: '-1' });
+  root.replaceChildren(...[
     api.isDemo ? demoBanner() : null,
     h('header', { class: 'topbar' },
       h('div', { class: 'container topbar-inner' },
-        h('a', { href: '#/results', class: 'brand' }, h('span', { class: 'brand-mark' }, icon('ball')), h('span', { class: 'brand-name' }, leagueName)),
+        h('a', { href: '#/results', class: 'brand' }, crest(),
+          h('span', { class: 'brand-text' },
+            h('span', { class: 'brand-name' }, leagueName),
+            h('span', { class: 'brand-sub' }, `Season ${state.league?.currentSeason ?? state.season} · Members' area`))),
+        h('div', { class: 'user' }, avatar, menu))),
+    h('div', { class: 'navbar' },
+      h('div', { class: 'container navbar-inner' },
         h('nav', { class: 'nav', 'aria-label': 'Main' },
           link('#/results', 'Results', 'trophy'),
           isCaptain() ? link('#/log', 'Log a win', 'plus') : null,
-          isCaptain() ? link('#/confirm', 'Confirmations', 'inbox', pending) : null),
-        h('div', { class: 'user' }, avatar, menu))),
+          isCaptain() ? link('#/confirm', 'Confirmations', 'inbox', pending) : null))),
     main,
-    h('footer', { class: 'footer container' }, `${leagueName} · Season ${state.season}`));
+    h('footer', { class: 'footer' },
+      h('div', { class: 'container footer-inner' },
+        h('span', { class: 'footer-brand' }, crest(), leagueName),
+        h('span', {}, `Season ${state.season} · Results agreed by both captains`)))
+  ].filter(Boolean));
   document.title = `${leagueName} results`;
   renderView(main);
 }
@@ -271,13 +299,14 @@ function renderResults(main) {
     }
   }, state.league.seasons.map((s) => h('option', { value: s, selected: s === state.season }, `Season ${s}`)));
 
-  main.replaceChildren(
-    h('div', { class: 'page-head' },
-      h('div', {},
-        h('p', { class: 'eyebrow' }, `Season ${state.season}`),
-        h('h1', {}, 'League results')),
-      h('div', { class: 'page-actions' }, seasonSelect,
-        isCaptain() ? h('a', { href: '#/log', class: 'btn btn-primary' }, icon('plus'), 'Log a win') : null)),
+  const confirmedCount = state.results.filter((r) => r.status === 'confirmed').length;
+  setPage(main,
+    pageHero({
+      eyebrow: `Season ${state.season}`,
+      title: 'League Results',
+      lede: `${state.teams.filter((t) => t.active !== false).length} teams · ${divs.length} division${divs.length === 1 ? '' : 's'} · ${confirmedCount} confirmed match${confirmedCount === 1 ? '' : 'es'}`,
+      actions: [seasonSelect, isCaptain() ? h('a', { href: '#/log', class: 'btn btn-primary' }, icon('plus'), 'Log a win') : null]
+    }),
     divs.length > 1 ? h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Division' }, divs.map((d) =>
       h('button', {
         type: 'button', role: 'tab', class: 'tab', 'aria-selected': String(d === state.division),
@@ -360,7 +389,7 @@ function emptyState(ic, title, text) {
 
 function renderLog(main) {
   if (!isCaptain()) {
-    main.replaceChildren(emptyState('lock', 'Captains only', 'Only team captains can log results.'));
+    setPage(main, pageHero({ title: 'Log a win' }), emptyState('lock', 'Captains only', 'Only team captains can log results.'));
     return;
   }
   const p = state.profile;
@@ -466,9 +495,9 @@ function renderLog(main) {
         await api.submitResult({ opponentId: form.opponentId, venue: form.venue, matchDate: form.date, sets: readSets().sets });
         await refreshResults();
         const oppName = teamName(form.opponentId);
-        main.replaceChildren(h('section', { class: 'card success' },
+        setPage(main, pageHero({ eyebrow: `${p.teamName} · ${p.division}`, title: 'Result logged' }), h('section', { class: 'card success' },
           h('span', { class: 'success-icon' }, icon('checkCircle')),
-          h('h1', {}, 'Result sent for confirmation'),
+          h('h2', {}, 'Sent for confirmation'),
           h('p', {}, `We've emailed ${oppName}'s captain. The result goes into the table as soon as they confirm it.`),
           h('div', { class: 'success-actions' },
             h('a', { href: '#/confirm', class: 'btn btn-secondary' }, 'Track it'),
@@ -477,11 +506,12 @@ function renderLog(main) {
     });
   });
 
-  main.replaceChildren(
-    h('div', { class: 'page-head' }, h('div', {},
-      h('p', { class: 'eyebrow' }, `${p.teamName} · ${p.division}`),
-      h('h1', {}, 'Log a win'),
-      h('p', { class: 'lede' }, "The winning captain logs the score. The losing captain is emailed to confirm it before it counts."))),
+  setPage(main,
+    pageHero({
+      eyebrow: `${p.teamName} · ${p.division}`,
+      title: 'Log a win',
+      lede: 'The winning captain logs the score. The losing captain is emailed to confirm it before it counts.'
+    }),
     formEl);
   update();
 }
@@ -492,7 +522,7 @@ function renderLog(main) {
 
 function renderConfirmations(main) {
   if (!isCaptain()) {
-    main.replaceChildren(emptyState('lock', 'Captains only', 'Confirmations are handled by team captains.'));
+    setPage(main, pageHero({ title: 'Confirmations' }), emptyState('lock', 'Captains only', 'Confirmations are handled by team captains.'));
     return;
   }
   // Confirmations are always about the current season.
@@ -511,10 +541,12 @@ function renderConfirmations(main) {
     h('div', { class: 'section-head' }, h('h2', {}, title, h('span', { class: 'count' }, items.length)), h('p', { class: 'muted' }, sub)),
     items.length ? h('div', { class: 'match-list' }, items.map(render)) : h('p', { class: 'muted empty-line' }, emptyText));
 
-  main.replaceChildren(
-    h('div', { class: 'page-head' }, h('div', {},
-      h('p', { class: 'eyebrow' }, state.profile.teamName),
-      h('h1', {}, 'Confirmations'))),
+  setPage(main,
+    pageHero({
+      eyebrow: state.profile.teamName,
+      title: 'Confirmations',
+      lede: 'Results only count once both captains agree them.'
+    }),
     section('Needs your confirmation', 'Results other captains have logged as a win against you.', toConfirm, confirmCard, 'Nothing to confirm right now.'),
     section('Waiting for the other captain', 'Wins you logged that the losing captain hasn\'t confirmed yet.', waiting, (r) => matchCard(r), 'No results waiting.'),
     section('Disputed', 'The league has been told about these and will sort them out.', disputed, (r) => matchCard(r), 'No disputes.'));
