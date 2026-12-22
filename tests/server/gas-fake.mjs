@@ -54,6 +54,7 @@ function makeSheet(name) {
       return range(a, b, c, d);
     },
     appendRow(vals) { rows.push(vals.map(sheetsConvert)); pad(); },
+    deleteRow(r) { rows.splice(r - 1, 1); },
     setFrozenRows() {},
     // Test helper: rows as objects keyed by header.
     objects() { const [h, ...rest] = rows; return rest.map((r) => Object.fromEntries(h.map((k, i) => [k, r[i]]))); }
@@ -89,7 +90,7 @@ export function createGas({ now = () => Date.now() } = {}) {
       })
     },
     PropertiesService: {
-      getScriptProperties: () => ({ getProperty: (k) => props.get(k) ?? null, setProperty: (k, v) => props.set(k, String(v)) })
+      getScriptProperties: () => ({ getProperty: (k) => props.get(k) ?? null, setProperty: (k, v) => props.set(k, String(v)), deleteProperty: (k) => props.delete(k) })
     },
     LockService: {
       getScriptLock: () => ({

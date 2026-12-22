@@ -4,6 +4,6 @@
 //
 // Leave it empty to run the site in demo mode with made-up data.
 export const config = {
-  appsScriptUrl: '',
+  appsScriptUrl: 'https://script.google.com/macros/s/AKfycbza4-Nk6-QFdtCjBo7PXzluv1-4MHeM7OJ1wYV6_y_WVSXQLTksDligh80WUJweJEmY/exec',
   leagueName: 'Tennis League' // shown before sign-in; after that the spreadsheet's name is used
 };

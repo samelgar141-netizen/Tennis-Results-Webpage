@@ -85,7 +85,16 @@ Optional: in the script editor, run **`sendTestEmail`** to check that email work
 
 ### 4. Test it
 
-Add yourself as captain of two teams. Gmail ignores anything after a `+`, so `you+teama@gmail.com` and `you+teamb@gmail.com` both arrive in your inbox. Then:
+The quickest way is with test data. In the script editor, run **`loadTestData`**. It adds:
+
+- test settings (league name "Test Tennis League");
+- four test teams over two divisions, all with IDs starting `test-`;
+- a captain for each team, plus a viewer, using `+test-` versions of your own email address (e.g. `you+test-north@gmail.com`). Gmail delivers these to your normal inbox;
+- two confirmed results, so the table isn't empty.
+
+When you've finished testing, run **`clearTestData`**. It deletes the test teams, members and results, and their entries in the Email log. It puts your Settings back the way they were, and signs everyone out. Anything that isn't test data is left alone, so it's safe to run even after you've added real teams.
+
+To test by hand instead, add yourself as captain of two teams. Gmail ignores anything after a `+`, so `you+teama@gmail.com` and `you+teamb@gmail.com` both arrive in your inbox. Either way:
 
 1. Sign in as team A and log a win against team B.
 2. Check that team B's inbox gets a "Please confirm" email.

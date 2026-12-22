@@ -718,6 +718,119 @@ function setDropdown_(sh, header, options) {
     SpreadsheetApp.newDataValidation().requireValueInList(options, true).setAllowInvalid(false).build());
 }
 
+// ---------------------------------------------------------------------------
+// Test data: try the site out, then remove every trace before going live.
+// All test teams have IDs starting "test-", and test members use "+test-"
+// versions of your own email address, so all their emails reach your inbox.
+// ---------------------------------------------------------------------------
+
+var TEST_PREFIX = 'test-';
+
+function testEmail_(tag) {
+  var me = normEmail_(Session.getEffectiveUser().getEmail());
+  var at = me.lastIndexOf('@');
+  return me.slice(0, at).replace(/\+.*$/, '') + '+' + TEST_PREFIX + tag + me.slice(at);
+}
+
+function isTestTeam_(id) { return text_(id).toLowerCase().indexOf(TEST_PREFIX) === 0; }
+function isTestEmail_(email) { return normEmail_(email).indexOf('+' + TEST_PREFIX) > 0; }
+
+/**
+ * Adds test settings, four test teams (two divisions), four test captains,
+ * a viewer and two confirmed results. Run clearTestData() to remove them.
+ */
+function loadTestData() {
+  if (getTeams_().some(function (t) { return isTestTeam_(t.id); })) {
+    throw new Error('Test data is already loaded. Run clearTestData first if you want to start again.');
+  }
+  var props = PropertiesService.getScriptProperties();
+  var settingsSheet = sheet_('Settings');
+  var saved = {};
+  readTab_('Settings').forEach(function (r) { saved[text_(r.Setting).toLowerCase()] = text_(r.Value); });
+  props.setProperty('SETTINGS_BEFORE_TEST', JSON.stringify(saved));
+  var setValue = function (name, value) { setSetting_(name, value); };
+  setValue('league name', 'Test Tennis League');
+  setValue('current season', String(new Date().getFullYear()));
+  if (!getSettings_().siteUrl) setValue('site link', 'https://samelgar141-netizen.github.io/Tennis-Results-Webpage/');
+  setValue('league emails', testEmail_('league'));
+
+  var teams = [
+    ['test-north', 'Test North TC', 'Test Division 1'],
+    ['test-south', 'Test South LTC', 'Test Division 1'],
+    ['test-east', 'Test East Club', 'Test Division 1'],
+    ['test-west', 'Test West Racquets', 'Test Division 2']
+  ];
+  teams.forEach(function (t) {
+    appendRow_('Teams', { 'Team ID': t[0], 'Team name': t[1], 'Division': t[2] });
+    var sh = sheet_('Teams');
+    var col = headersOf_(sh).indexOf('Active') + 1;
+    sh.getRange(sh.getLastRow(), col).setValue(true);
+  });
+  teams.forEach(function (t) {
+    appendRow_('Members', { 'Email': testEmail_(t[0].slice(TEST_PREFIX.length)), 'Name': t[1] + ' captain', 'Role': 'captain', 'Team ID': t[0] });
+  });
+  appendRow_('Members', { 'Email': testEmail_('viewer'), 'Name': 'Test viewer', 'Role': 'viewer', 'Team ID': '' });
+
+  var season = getSettings_().currentSeason;
+  var day = function (n) { return dayOffset_(-n); };
+  [['test-north', 'test-south', [[6, 4], [6, 3]], 10], ['test-east', 'test-north', [[4, 6], [6, 3], [10, 7]], 6]].forEach(function (m) {
+    var winner = scoreWinner(m[2]) === 'home' ? m[0] : m[1];
+    appendRow_('Results', {
+      'Result ID': Utilities.getUuid(), 'Season': season, 'Division': 'Test Division 1', 'Match date': day(m[3]),
+      'Home team': m[0], 'Away team': m[1], 'Winner': winner, 'Score (home first)': scoreText_(m[2]),
+      'Status': 'confirmed', 'Submitted by': testEmail_(winner.slice(TEST_PREFIX.length)),
+      'Submitted at': new Date(Date.now() - m[3] * 864e5).toISOString(),
+      'Responded by': testEmail_((winner === m[0] ? m[1] : m[0]).slice(TEST_PREFIX.length)),
+      'Responded at': new Date(Date.now() - (m[3] - 1) * 864e5).toISOString()
+    });
+  });
+  SpreadsheetApp.flush();
+  console.log('Test data loaded. Sign in on the website as ' + testEmail_('north') + ' (or south / east / west / viewer).');
+}
+
+/** Removes everything loadTestData added, plus any test results and emails, and restores Settings. */
+function clearTestData() {
+  var removedResults = {};
+  deleteRowsWhere_('Results', function (r) {
+    var test = isTestTeam_(r['Home team']) || isTestTeam_(r['Away team']);
+    if (test) removedResults[text_(r['Result ID'])] = true;
+    return test;
+  });
+  deleteRowsWhere_('Email log', function (r) {
+    return removedResults[text_(r['Result ID'])] ||
+      text_(r.To).split(/[,\s]+/).some(function (e) { return isTestEmail_(e); });
+  });
+  deleteRowsWhere_('Members', function (r) { return isTestEmail_(r.Email) || isTestTeam_(r['Team ID']); });
+  deleteRowsWhere_('Teams', function (r) { return isTestTeam_(r['Team ID']); });
+
+  var props = PropertiesService.getScriptProperties();
+  var saved = props.getProperty('SETTINGS_BEFORE_TEST');
+  if (saved) {
+    saved = JSON.parse(saved);
+    readTab_('Settings').forEach(function (r) {
+      var name = text_(r.Setting).toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(saved, name)) updateRow_('Settings', r._row, { 'Value': saved[name] });
+    });
+    props.deleteProperty('SETTINGS_BEFORE_TEST');
+  }
+  signEveryoneOut();
+  SpreadsheetApp.flush();
+  console.log('Test data removed and everyone signed out. Add your real teams and members, then start using the site.');
+}
+
+function setSetting_(name, value) {
+  var row = readTab_('Settings').filter(function (r) { return text_(r.Setting).toLowerCase() === name; })[0];
+  if (row) updateRow_('Settings', row._row, { 'Value': value });
+  else appendRow_('Settings', { 'Setting': name.charAt(0).toUpperCase() + name.slice(1), 'Value': value });
+}
+
+function deleteRowsWhere_(tab, test) {
+  var sh = sheet_(tab);
+  readTab_(tab).filter(test).map(function (r) { return r._row; })
+    .sort(function (a, b) { return b - a; })
+    .forEach(function (row) { sh.deleteRow(row); });
+}
+
 /** Signs everyone out of the website (they sign in again with a new code). */
 function signEveryoneOut() {
   PropertiesService.getScriptProperties().setProperty('SESSION_SECRET', Utilities.getUuid() + Utilities.getUuid());
