@@ -1,67 +1,139 @@
-# Tennis-Results-Webpage
+# Tennis League Results
 
-A simple site for a tennis league:
+A members-only website for a tennis league. It's hosted free on GitHub Pages, and a Google Sheet is the database. You don't need any accounts beyond the Google account you already have.
 
-- **Results tab (public):** anyone can view confirmed match results.
-- **Enter result tab (captains only):** a captain signs in with a one-time code emailed to them and submits a result.
-- **Opponent confirmation:** the opposing team's captain is emailed a link to **confirm** or **dispute** the result. It only counts once they confirm.
-- **League notification:** when a result is confirmed or disputed, the league email address (and the submitting captain) is notified.
+- **Sign in:** only emails on the league's members list can sign in. Each person gets a one-time code by email, so there are no passwords.
+- **Log a win:** the **winning captain** enters the score: two sets, plus a championship tiebreak at one set all.
+- **Confirm:** the **losing captain** is emailed and confirms the result, or disputes it with a reason. The league is emailed either way.
+- **Results:** confirmed results go straight into each division's league table, alongside a list of matches.
 
-## Try it now (demo mode)
+To try it without setting anything up, open the site while `js/config.js` is empty. It runs in **demo mode** with sample teams and results.
 
-With no backend configured, the site runs on a fake in-browser backend. The emails it "sends" appear in a *Demo outbox* on the page.
+---
 
-```sh
-python3 -m http.server 8000
-# open http://localhost:8000
-```
-
-Sign in as `captain@riverside.test`, take the code from the outbox, submit a result against Oakfield, then click the confirm link in the outbox email to `captain@oakfield.test`.
-
-## How it works
+## How it fits together
 
 ```
-Browser (GitHub Pages: index.html, app.js)
-        │  api.js — one small JSON API
-        ▼
-Google Apps Script web app (apps-script/Code.gs)
-        │
-        ├── Google Sheet: Teams, Captains, Results, Config
-        └── Gmail (MailApp): sign-in codes, confirmation requests, league notifications
+ Browser ── GitHub Pages: index.html, css/, js/   (no secrets in here)
+    │
+    │  JSON requests to the script's web app URL
+    ▼
+ Google Apps Script (apps-script/Code.gs), running as the league's Google account
+    ├── checks every request: who is signed in, and are they allowed to do this?
+    ├── Google Sheet ... Settings, Teams, Members, Results, Email log
+    └── Gmail ........... sign-in codes, "please confirm" and "result confirmed" emails
 ```
 
-- **Who can enter results:** only emails listed in the `Captains` sheet. Every rule is checked on the server, not just in the page.
-- **Confirmation:** each result gets a secret single-use link, which is emailed only to the opposing team's captain(s).
-- **Result status:** `pending` → `confirmed` or `disputed`. Only confirmed results show by default.
+The website only ever talks to the script. The script is the only thing that reads or writes the Sheet, and the Sheet stays private to you.
 
-## Setting up the real version (about 20 minutes)
+### Security
 
-1. **Create the Google Sheet.** Use the Google account the emails should come from. Create a new Google Sheet, then choose **Extensions → Apps Script**.
-2. **Add the code.** Delete the sample code and paste in the contents of `apps-script/Code.gs`. Save.
-3. **Run setup.** Pick `setup` in the function dropdown and click **Run**. Approve the permissions (Sheets and send email). This creates the tabs `Teams`, `Captains`, `Results` and `Config`.
+| Threat | What stops it |
+|---|---|
+| Someone not on the list tries to sign in | The script only emails a code to addresses on the **Members** tab. Anyone else gets an error and no email. |
+| Guessing someone's code | Codes are 6 digits, expire after 10 minutes, and are thrown away after 5 wrong tries. Each address can get at most one code a minute and 5 an hour. |
+| Faking a sign-in | A signed-in browser holds a token signed with a secret that only the script knows (stored in Script Properties, not in the Sheet). A token that has been changed, or is over 30 days old, is refused. |
+| Removing someone | Every request re-checks the Members tab, so deleting a row locks that person out straight away. To sign *everyone* out, run `signEveryoneOut` in the script editor. |
+| A captain edits the page to fake a result | The browser can't touch the Sheet. The script validates the score, works out the winner itself, and only lets the winning captain submit and the losing captain confirm. |
+| Formula injection into the Sheet | Everything the script writes is stored as plain text, so a "dispute reason" like `=IMPORTXML(...)` can never run as a formula. |
+| Reading other people's email addresses | The website never receives anyone's email address except your own. |
+| Script injection (XSS) | The page builds everything with `textContent` (never `innerHTML`). A strict Content Security Policy means only the site's own scripts can run, and it can only contact Google's script servers. |
+| Email abuse | Each team can log at most 10 results per 24 hours, and the same fixture can't be logged twice on the same date. Sign-in codes stop before they use up the emails results need. Team names and reasons are HTML-escaped in every email. |
 
-   Google will show **"Google hasn't verified this app"**. This is expected for any personal script, and the "developer" it names is you. Click **Advanced → Go to *(project name)* (unsafe) → Allow**. You only do this once. Captains and viewers never see this screen.
-4. **Fill in the sheet:**
-   - `Teams`: one row per team, e.g. `riverside | Riverside LTC`. Choose short IDs and don't change them later.
-   - `Captains`: one row per captain email, e.g. `jo@example.com | riverside`. A team can have more than one (e.g. a vice-captain).
-   - `Config`: set `leagueEmail`, `leagueName` and `siteUrl`. The site URL is the GitHub Pages URL from step 6.
-5. **Deploy as a web app.** In Apps Script choose **Deploy → New deployment → Web app**, with *Execute as:* **Me** and *Who has access:* **Anyone**. Copy the web app URL.
-6. **Publish the site.** Put that URL into `API_URL` in `config.js` (and set `LEAGUE_NAME`), then commit. In GitHub go to **Settings → Pages**, choose *Deploy from a branch*, and select `main` / root. Copy the Pages URL into `siteUrl` in the `Config` sheet.
-7. **Test it.** Use two captain emails you control: submit as one, confirm from the email sent to the other, and check that the league inbox gets the notification.
+All of this is checked by automated tests (`tests/`), which run on every push.
 
-> **Whenever `Code.gs` changes:** paste the new version into Apps Script, save, then choose **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy**. The URL stays the same, so `config.js` doesn't need to change.
+---
 
-The league administers everything from the Sheet: add or remove captains, fix scores, or delete a duplicate row.
+## Setting it up (about 15 minutes, once)
 
-## Limits of this MVP
+Do this signed in to the Google account that the emails should come from, ideally a league account rather than your personal one.
 
-- Gmail accounts can send about 100 emails a day through Apps Script, which is plenty for a typical league.
-- Captains choose the opponent themselves. There's no fixture list yet, so duplicates are possible (delete them in the Sheet).
-- The match format is fixed: two sets (6-0 to 6-4, 7-5 or 7-6), then a **championship tiebreak** at one set all (first to 10 points, 2 clear, e.g. 10-8 or 12-10). Scores are entered home team first. The winner is worked out from the score, and the rules are checked in both `scoring.js` and `Code.gs`. Retirements and walkovers aren't supported yet.
-- There are no automatic reminders or auto-confirm yet.
+### 1. Make the spreadsheet
 
-## Upgrading later
+1. Go to [sheets.new](https://sheets.new) to make a **new, empty** Google Sheet, and name it (e.g. "League results"). Don't reuse the sheet from the first version.
+2. Click **Extensions → Apps Script**. Delete what's in `Code.gs`, paste in the whole of [`apps-script/Code.gs`](apps-script/Code.gs), and click **Save** (the disk icon).
+3. In the toolbar, choose **`setup`** from the function dropdown and click **Run**.
+4. Google asks for permission. Click **Review permissions** and choose your account. You'll see "Google hasn't verified this app": click the small **Advanced** link at the bottom left (you may need to scroll down), then **Go to … (unsafe)**, then **Allow**. "Unsafe" just means Google hasn't reviewed a script you wrote yourself.
+5. Back in the Sheet, you'll now have tabs called **Settings**, **Teams**, **Members**, **Results** and **Email log**.
 
-The UI only talks to the backend through the functions in `api.js`: `listTeams`, `listResults`, `requestCode`, `verifyCode`, `submitResult`, `getConfirmation` and `respondToResult`. `api.mock.js` implements the same interface. To move to a different backend (e.g. Supabase or Firebase, for a custom sending domain or more users), write a new implementation of those functions and export each Sheet tab to CSV. The columns are designed to map straight onto database tables.
+### 2. Fill in your league
 
-Natural next steps: a fixture list (so the opponent is known automatically), league tables, reminder emails for unconfirmed results, and team matches with several rubbers.
+- **Settings:**
+  - League name.
+  - Current season (e.g. `2026`).
+  - Site link: `https://samelgar141-netizen.github.io/Tennis-Results-Webpage/`
+  - League emails: who is told when a result is confirmed or disputed (comma separated).
+  - Optionally, a reply-to address.
+- **Teams:** one row per team.
+  - **Team ID:** a short, lowercase code with no spaces, like `sutton`. Don't change it once the team has results.
+  - **Team name:** e.g. `Sutton Tennis Club`.
+  - **Division:** e.g. `Division 1`. Teams only play others in the same division.
+  - **Active:** ticked. Untick it to hide a team from the opponent list.
+- **Members:** everyone who may sign in.
+  - **Email**, and **Name**.
+  - **Role:** `captain` logs and confirms results; `viewer` only sees results; `admin` is the same as captain.
+  - **Team ID:** required for captains.
+
+Optional: in the script editor, run **`sendTestEmail`** to check that email works. It sends a test email to you.
+
+### 3. Put the script online
+
+1. In the script editor, click **Deploy → New deployment**. Click the cog next to "Select type" and choose **Web app**.
+2. Set **Execute as: Me** and **Who has access: Anyone**. It must be "Anyone", not "Anyone with a Google account". Members don't need Google accounts, and the script does its own sign-in checks.
+3. Click **Deploy** and copy the **Web app URL**. It ends in `/exec`.
+4. Paste it into [`js/config.js`](js/config.js) as `appsScriptUrl`, or send it to me and I'll do it. It's safe to publish. Once that change is on the `main` branch, the site is live.
+
+### 4. Test it
+
+Add yourself as captain of two teams. Gmail ignores anything after a `+`, so `you+teama@gmail.com` and `you+teamb@gmail.com` both arrive in your inbox. Then:
+
+1. Sign in as team A and log a win against team B.
+2. Check that team B's inbox gets a "Please confirm" email.
+3. Sign in as team B, go to **Confirmations**, and click **Confirm result**.
+4. Check that the league address gets "Result confirmed", and that the table updates.
+
+### If you change the script later
+
+Paste in the new `Code.gs` and save. Then go to **Deploy → Manage deployments**, click the pencil, set **Version: New version**, and click **Deploy**. The web app URL stays the same, so the website doesn't need changing.
+
+---
+
+## Running the league
+
+Everything is done in the Google Sheet; no code needed.
+
+- **People:** add or delete rows on **Members**. Changes take effect on the member's next click.
+- **Teams:** edit **Teams**. Renaming is fine; changing a Team ID isn't, once it has results.
+- **Disputes:** on **Results**, either:
+  - correct the **Score** (home team first, e.g. `6-4, 3-6, 10-8`) and set **Status** to `confirmed`; the winner follows the score; or
+  - set **Status** to `void` so the winning captain can log it again.
+- **New season:** change **Current season** on **Settings**. Old seasons stay viewable from the season picker on the site.
+- **Did an email go out?** See the **Email log** tab. A result is always saved, even if an email fails.
+- **Who did what:** every result row records who submitted and who responded, and when.
+
+Keep the Sheet private: it holds members' email addresses. Anyone you share it with as an editor can change results, so only share it with league organisers.
+
+### Limits
+
+- **Emails:** a normal Gmail account can send to about **100 recipients a day** (Google Workspace accounts: 1,500). A result uses 1–2 to ask for confirmation and 2–4 when it's confirmed. A sign-in uses 1, but people stay signed in for 30 days. That's plenty for a club league. If the quota does run out, results are still saved and the Email log says what wasn't sent.
+- **Speed:** each action takes a second or two, because Apps Script starts up for every request.
+- **Size:** comfortable for thousands of results. If the league ever outgrows it, only `js/api/appsscript.js` needs replacing (see below).
+
+---
+
+## For developers
+
+No build step: plain HTML, CSS and JavaScript modules.
+
+```
+index.html              page shell and Content Security Policy
+css/styles.css          all styling (light and dark)
+js/app.js               screens: sign in, results, log a win, confirmations
+js/api/appsscript.js    real backend        js/api/demo.js   demo backend (same interface)
+js/scoring.js           score rules (mirrors scoreWinner in Code.gs)
+js/standings.js         league table
+apps-script/Code.gs     the server: sign-in, rules, Sheet access, emails
+tests/                  server, browser and integration tests (see tests/README.md)
+```
+
+To swap backends later (for example to a hosted database), write another `js/api/*.js` with the same functions.

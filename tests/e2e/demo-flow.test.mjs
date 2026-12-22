@@ -1,0 +1,170 @@
+// End-to-end test of the website in demo mode (no backend needed).
+//   python3 -m http.server 8123 &   then   node --test tests/e2e/
+// Set PLAYWRIGHT to the playwright module path if it isn't installed locally.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+
+const { chromium } = await import(process.env.PLAYWRIGHT || 'playwright');
+const BASE = process.env.BASE_URL || 'http://localhost:8123/';
+const SHOTS = process.env.SCREENSHOTS;
+let browser, page;
+const errors = [];
+
+async function signIn(email) {
+  await page.goto(BASE);
+  await page.waitForSelector('#email');
+  await page.fill('#email', email);
+  await page.click('form:not([hidden]) button[type=submit]');
+  await page.waitForSelector('#code:visible');
+  const code = await page.evaluate((e) => JSON.parse(localStorage.getItem('tennis-demo-v2')).codes[e], email);
+  await page.fill('#code', code);
+  await page.click('form:not([hidden]) button[type=submit]');
+  await page.waitForSelector('.topbar');
+}
+async function signOut() {
+  await page.click('.avatar');
+  await page.click('.menu-item');
+  await page.waitForSelector('#email');
+}
+const shot = (name, opts = {}) => SHOTS && page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true, ...opts });
+const typeScore = async (sets) => {
+  for (let set = 0; set < sets.length; set++) for (let side = 0; side < 2; side++) {
+    await page.fill(`input[data-side="${side}"][data-set="${set}"]`, String(sets[set][side]));
+  }
+};
+
+before(async () => {
+  browser = await chromium.launch();
+  page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  await page.goto(BASE);
+  await page.evaluate(() => localStorage.clear());
+});
+after(() => browser?.close());
+
+test('non-members cannot sign in', async () => {
+  await page.goto(BASE);
+  await page.fill('#email', 'stranger@example.com');
+  await page.click('form:not([hidden]) button[type=submit]');
+  await page.waitForSelector('.form-message:not([hidden])');
+  assert.match(await page.textContent('.form-message'), /isn't on the league's members list/);
+});
+
+test('a wrong code is rejected', async () => {
+  await page.fill('#email', 'captain@sutton.demo');
+  await page.click('form:not([hidden]) button[type=submit]');
+  await page.waitForSelector('#code:visible');
+  await page.fill('#code', '000000');
+  await page.click('form:not([hidden]) button[type=submit]');
+  await page.waitForSelector('.form-message:not([hidden])');
+  assert.match(await page.textContent('.form-message'), /wrong or has expired/);
+});
+
+test('results page shows the table and only confirmed matches', async () => {
+  await signIn('captain@sutton.demo');
+  await page.waitForSelector('.standings');
+  const rows = await page.$$eval('.standings tbody tr', (trs) => trs.map((tr) => tr.querySelector('.team').textContent));
+  assert.equal(rows.length, 4);
+  assert.equal(await page.$$eval('.match.status-pending', (m) => m.length), 0, 'pending hidden by default');
+  await page.click('.switch');
+  assert.ok(await page.$('.match.status-pending'), 'pending shown with the toggle');
+  assert.ok(await page.$('.match.status-disputed .dispute-reason'));
+  await page.click('.tab:has-text("Division 2")');
+  assert.equal(await page.$$eval('.standings tbody tr', (t) => t.length), 3);
+  await shot('results');
+});
+
+test('the losing captain cannot log the result', async () => {
+  await page.click('.nav-link:has-text("Log a win")');
+  await page.selectOption('#opponent', 'hillview');
+  await typeScore([[3, 6], [4, 6]]);
+  assert.match(await page.textContent('.verdict'), /win for Hillview Racquets\. The winning captain logs/);
+  assert.equal(await page.isDisabled('.log-card button[type=submit]'), true);
+});
+
+test('invalid scores are explained and the tiebreak opens only at one set all', async () => {
+  await page.reload(); await page.waitForSelector('#opponent');
+  await page.selectOption('#opponent', 'hillview');
+  await typeScore([[6, 5], [6, 2]]);
+  assert.match(await page.textContent('.verdict'), /Set 1 score 6-5 isn't valid/);
+  assert.equal(await page.isDisabled('input[data-set="2"][data-side="0"]'), true);
+  await typeScore([[6, 4], [3, 6]]);
+  assert.equal(await page.isDisabled('input[data-set="2"][data-side="0"]'), false);
+  assert.match(await page.textContent('.verdict'), /enter the championship tiebreak/);
+  await page.fill('input[data-set="2"][data-side="0"]', '10');
+  await page.fill('input[data-set="2"][data-side="1"]', '9');
+  assert.match(await page.textContent('.verdict'), /first to 10, 2 points clear/);
+});
+
+test('the winning captain logs a win and the loser is emailed', async () => {
+  await page.fill('input[data-set="2"][data-side="1"]', '7');
+  assert.match(await page.textContent('.verdict'), /Win for Sutton Tennis Club/);
+  await shot('log');
+  await page.click('.log-card button[type=submit]');
+  await page.waitForSelector('.success');
+  assert.match(await page.textContent('.success'), /emailed Hillview Racquets's captain/);
+  const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v2')).inbox);
+  assert.equal(inbox[0].to, 'captain@hillview.demo');
+  assert.match(inbox[0].subject, /Please confirm: Sutton Tennis Club beat Hillview Racquets/);
+});
+
+test('logging the same match twice is refused', async () => {
+  await page.click('.success button');
+  await page.selectOption('#opponent', 'hillview');
+  await typeScore([[6, 1], [6, 1]]);
+  await page.click('.log-card button[type=submit]');
+  await page.waitForSelector('.toast-error.show');
+  assert.match(await page.textContent('.toast'), /already been logged/);
+});
+
+test('the winner sees it waiting; the loser confirms it and the league is told', async () => {
+  await page.click('.nav-link:has-text("Confirmations")');
+  const waiting = await page.textContent('.confirm-section:nth-of-type(2)');
+  assert.match(waiting, /Hillview Racquets/);
+  await signOut();
+
+  await signIn('captain@hillview.demo');
+  assert.equal(await page.textContent('.nav-link .badge-count'), '1');
+  await page.click('.callout');
+  await page.waitForSelector('.match-actions');
+  await shot('confirm');
+  await page.click('.match-actions button:has-text("Dispute")');
+  await page.click('.match-actions button:has-text("Send dispute")');
+  await page.waitForSelector('.toast-error.show');
+  assert.match(await page.textContent('.toast'), /what is wrong/);
+  await page.click('.match-actions button:has-text("Cancel")');
+  await page.click('.match-actions button:has-text("Confirm result")');
+  await page.waitForSelector('.toast-info.show');
+  assert.equal(await page.$('.nav-link .badge-count'), null);
+  const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v2')).inbox);
+  assert.deepEqual(inbox.slice(0, 2).map((m) => m.to).sort(), ['captain@sutton.demo', 'league@league.demo']);
+  await page.click('.nav-link:has-text("Results")');
+  await page.waitForSelector('.standings');
+  const hillview = await page.$eval('.standings tbody', (tb) => [...tb.rows].find((r) => r.textContent.includes('Hillview')).cells[2].textContent);
+  assert.equal(hillview, '5', 'Hillview have now played 5 (the confirmed result counts)');
+});
+
+test('viewers can see results but not log or confirm', async () => {
+  await signOut();
+  await signIn('viewer@league.demo');
+  assert.equal(await page.$('.nav-link:has-text("Log a win")'), null);
+  await page.goto(BASE + '#/log');
+  await page.waitForSelector('.empty');
+  assert.match(await page.textContent('.empty'), /Captains only/);
+});
+
+test('mobile layout and no page errors', async () => {
+  await signOut();
+  await signIn('captain@sutton.demo');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(BASE + '#/results');
+  await page.waitForSelector('.standings');
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  assert.ok(overflow <= 0, `page scrolls sideways by ${overflow}px`);
+  await shot('mobile-results');
+  await page.goto(BASE + '#/log');
+  await page.waitForSelector('#opponent');
+  await shot('mobile-log');
+  assert.deepEqual(errors, []);
+});
