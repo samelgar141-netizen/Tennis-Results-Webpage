@@ -464,3 +464,26 @@ describe('resolving disputes', () => {
     gas.context.setup(); // and setup() no longer refuses it
   });
 });
+
+test('a dispute emails the league admins who can resolve it, with a link to the Disputes page', () => {
+  gas.sheet('Members').appendRow(['secretary@example.com', 'Sue Secretary', 'admin', '']);
+  gas.sheet('Members').appendRow(['chair.hillview@example.com', 'Chris Chair', 'admin', 'hillview']);
+  const id = ok(win(signIn(gas, 'captain.sutton@example.com'))); // Sutton beat Oakfield; vice.oakfield is an Oakfield admin
+  clock += 61e3;
+  gas.sent.length = 0;
+  ok(gas.call('respond', { token: signIn(gas, 'captain.oakfield@example.com'), resultId: id, decision: 'dispute', reason: 'Wrong <score>' }));
+  const mail = gas.sent.find((m) => /Dispute to resolve/.test(m.subject));
+  assert.ok(mail, 'admins emailed');
+  assert.deepEqual(mail.to.split(',').sort(), ['chair.hillview@example.com', 'secretary@example.com'], 'not the Oakfield admin');
+  assert.match(mail.subject, /Dispute to resolve: Sutton Tennis Club v Oakfield LTC/);
+  assert.match(mail.htmlBody, /href="https:\/\/example\.github\.io\/league\/#\/disputes"/);
+  assert.match(mail.htmlBody, /Resolve on the Disputes page/);
+  assert.match(mail.htmlBody, /Wrong &lt;score&gt;/);
+
+  // Confirmations don't email the admins.
+  const id2 = ok(win(signIn(gas, 'captain.sutton@example.com'), { opponentId: 'hillview' }));
+  clock += 61e3;
+  gas.sent.length = 0;
+  ok(gas.call('respond', { token: signIn(gas, 'captain.hillview@example.com'), resultId: id2, decision: 'confirm' }));
+  assert.ok(!gas.sent.some((m) => /Dispute to resolve/.test(m.subject)));
+});

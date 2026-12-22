@@ -178,6 +178,10 @@ export function createDemoApi() {
       const subject = `Result ${r.status}: ${team(db, r.winnerTeamId).name} beat ${team(db, loser).name}`;
       mail(db, 'league@league.demo', subject, `${team(db, loser).name} have ${r.status} this result.${r.disputeReason ? ` Reason: ${r.disputeReason}` : ''}`);
       db.members.filter((x) => x.teamId === r.winnerTeamId).forEach((x) => mail(db, x.email, subject, `${team(db, loser).name} ${r.status} your result.`));
+      if (r.status === 'disputed') {
+        db.members.filter((x) => x.role === 'admin' && ![r.homeTeamId, r.awayTeamId].includes(x.teamId)).forEach((x) =>
+          mail(db, x.email, `Dispute to resolve: ${team(db, r.homeTeamId).name} v ${team(db, r.awayTeamId).name}`, `Reason: ${r.disputeReason}`));
+      }
       save(db);
       return r.status;
     },
