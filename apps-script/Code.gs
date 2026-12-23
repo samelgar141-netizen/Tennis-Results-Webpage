@@ -375,7 +375,9 @@ function listResults_(body) {
 
 function submitResult_(body, me) {
   if (!me.teamId || (me.role !== 'captain' && me.role !== 'admin')) fail_('Only team captains can log results.');
-  var venue = body.venue;
+  // The site records the team logging the win as the home team. (Older pages
+  // could also send 'away'; that's still accepted.)
+  var venue = body.venue || 'home';
   if (venue !== 'home' && venue !== 'away') fail_('Please choose home or away.');
 
   var teams = getTeams_();

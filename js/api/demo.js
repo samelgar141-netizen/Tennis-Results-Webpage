@@ -128,7 +128,7 @@ export function createDemoApi() {
         .sort((a, b) => b.matchDate.localeCompare(a.matchDate) || b.submittedAt.localeCompare(a.submittedAt)).map(strip);
     },
 
-    async submitResult({ opponentId, venue, matchDate, sets }) {
+    async submitResult({ opponentId, venue = 'home', matchDate, sets }) {
       await wait();
       const db = load(); const m = me(db);
       if (!m) fail('You are not on the league members list.');
