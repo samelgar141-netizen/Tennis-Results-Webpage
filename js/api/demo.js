@@ -62,7 +62,7 @@ function save(db) { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch
 const wait = () => new Promise((r) => setTimeout(r, 250));
 const norm = (e) => String(e || '').trim().toLowerCase();
 const fail = (m) => { throw new Error(m); };
-const strip = ({ submittedBy, resolvedBy, resolutionNote, ...rest }) => rest;
+const strip = ({ submittedBy, respondedBy, resolvedBy, resolutionNote, ...rest }) => rest;
 
 export function createDemoApi() {
   let listeners = [];
@@ -174,10 +174,11 @@ export function createDemoApi() {
       if (r.status !== 'pending') fail(`This result has already been ${r.status}.`);
       r.status = decision === 'confirm' ? 'confirmed' : 'disputed';
       r.respondedAt = new Date().toISOString();
+      r.respondedBy = m.email;
       r.disputeReason = decision === 'dispute' ? String(reason).trim().slice(0, 1000) : null;
       const subject = `Result ${r.status}: ${team(db, r.winnerTeamId).name} beat ${team(db, loser).name}`;
-      mail(db, 'league@league.demo', subject, `${team(db, loser).name} have ${r.status} this result.${r.disputeReason ? ` Reason: ${r.disputeReason}` : ''}`);
-      db.members.filter((x) => x.teamId === r.winnerTeamId).forEach((x) => mail(db, x.email, subject, `${team(db, loser).name} ${r.status} your result.`));
+      // Only the player who logged it is emailed; the league gets a daily summary (not simulated in the demo).
+      mail(db, r.submittedBy, subject, `${team(db, loser).name} ${r.status} your result.${r.disputeReason ? ` Reason: ${r.disputeReason}` : ''}`);
       if (r.status === 'disputed') {
         db.members.filter((x) => x.role === 'admin' && ![r.homeTeamId, r.awayTeamId].includes(x.teamId)).forEach((x) =>
           mail(db, x.email, `Dispute to resolve: ${team(db, r.homeTeamId).name} v ${team(db, r.awayTeamId).name}`, `Reason: ${r.disputeReason}`));
@@ -207,8 +208,7 @@ export function createDemoApi() {
         ? `Result voided: ${team(db, r.homeTeamId).name} v ${team(db, r.awayTeamId).name}`
         : `Dispute resolved: ${team(db, r.winnerTeamId).name} won${decision === 'correct' ? ' (score corrected)' : ''}`;
       const body = `${r.status === 'void' ? 'The league voided this result.' : 'The league confirmed this result.'}${r.resolutionNote ? ` Note: ${r.resolutionNote}` : ''}`;
-      db.members.filter((x) => [r.homeTeamId, r.awayTeamId].includes(x.teamId)).forEach((x) => mail(db, x.email, subject, body));
-      mail(db, 'league@league.demo', subject, body);
+      [...new Set([r.submittedBy, r.respondedBy].filter(Boolean))].forEach((e) => mail(db, e, subject, body));
       save(db);
       return r.status;
     }

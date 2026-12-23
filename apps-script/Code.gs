@@ -319,7 +319,10 @@ function getResults_() {
       submittedAt: isoTime_(r['Submitted at']),
       respondedBy: normEmail_(r['Responded by']),
       respondedAt: isoTime_(r['Responded at']),
-      disputeReason: text_(r['Dispute reason']) || null
+      disputeReason: text_(r['Dispute reason']) || null,
+      resolvedBy: normEmail_(r['Resolved by']),
+      resolvedAt: isoTime_(r['Resolved at']),
+      resolutionNote: text_(r['Resolution note']) || null
     };
   }).filter(function (r) { return r.id; });
 }
@@ -471,21 +474,12 @@ function respond_(body, me) {
   var winnerName = name(result.winnerTeamId), loserName = name(result.loser);
   var confirmed = result.status === 'confirmed';
 
-  sendEmail_('result_' + result.status, settings.leagueEmails,
-    'Result ' + result.status + ': ' + winnerName + ' beat ' + loserName,
-    resultEmail_(settings, teams, result, confirmed ? 'Result confirmed' : 'Result disputed',
-      confirmed ? loserName + ' have confirmed this result. It now counts in the league table.'
-                : loserName + ' have disputed this result. It will not count until the league resolves it.',
-      'Sent to the league contact address.'),
-    result.id);
-  var winners = getMembers_().filter(function (m) {
-    return m.teamId === result.winnerTeamId && (m.role === 'captain' || m.role === 'admin');
-  });
-  sendEmail_('result_' + result.status + '_winner', winners.map(function (m) { return m.email; }),
+  // Only the player who logged the result is told; the league gets a daily summary instead.
+  sendEmail_('result_' + result.status + '_winner', [result.submittedBy],
     'Your result was ' + result.status + ': ' + winnerName + ' v ' + loserName,
     resultEmail_(settings, teams, result, confirmed ? 'Your result is confirmed' : 'Your result was disputed',
       confirmed ? loserName + ' confirmed your result. It now counts in the league table.'
-                : loserName + ' disputed your result. The league has been told and will be in touch.',
+                : loserName + ' disputed your result. A league admin will look into it and email you the outcome.',
       'You logged this result.'),
     result.id);
 
@@ -567,10 +561,8 @@ function resolveDispute_(body, me) {
     intro = 'The league has confirmed this result as it was logged. It now counts in the league table.';
   }
   if (note) intro += ' Note from the league: ' + note;
-  var captains = getMembers_().filter(function (m) {
-    return (m.teamId === result.homeTeamId || m.teamId === result.awayTeamId) && (m.role === 'captain' || m.role === 'admin');
-  }).map(function (m) { return m.email; });
-  sendEmail_('dispute_' + (result.status === 'void' ? 'void' : decision), captains.concat(settings.leagueEmails), subject,
+  // The player who logged it and the player who disputed it; the league sees it in the daily summary.
+  sendEmail_('dispute_' + (result.status === 'void' ? 'void' : decision), [result.submittedBy, result.respondedBy], subject,
     resultEmail_(settings, teams, result, heading, intro, 'Resolved by a league admin.'), result.id);
   return result.status;
 }
@@ -795,7 +787,7 @@ function setup() {
       ['League name', 'Tennis League', 'Shown at the top of the site and in emails'],
       ['Current season', String(new Date().getFullYear()), 'New results are filed under this season'],
       ['Site link', '', 'The GitHub Pages address, used for the button in emails'],
-      ['League emails', '', 'Who is told when a result is confirmed or disputed (comma separated)'],
+      ['League emails', '', 'Who gets the daily summary of results and disputes (comma separated)'],
       ['Reply-to email', '', 'Optional: where replies to the emails go']
     ]);
     settings.getRange('B2:B6').setNumberFormat('@');
@@ -933,6 +925,78 @@ function deleteRowsWhere_(tab, test) {
   readTab_(tab).filter(test).map(function (r) { return r._row; })
     .sort(function (a, b) { return b - a; })
     .forEach(function (row) { sh.deleteRow(row); });
+}
+
+// ---------------------------------------------------------------------------
+// Daily summary for the League emails
+// ---------------------------------------------------------------------------
+
+/**
+ * Run this once from the editor: it emails the League emails a summary every
+ * evening (about 8pm) of the day's confirmed, disputed and resolved results.
+ * Running it again just replaces the schedule.
+ */
+function installDailySummary() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'sendDailySummary') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('sendDailySummary').timeBased().everyDays(1).atHour(20).create();
+  console.log('Daily summary scheduled for about 8pm each day, to: ' + (getSettings_().leagueEmails.join(', ') || '(League emails is empty)'));
+}
+
+/** Stops the daily summary. */
+function removeDailySummary() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'sendDailySummary') ScriptApp.deleteTrigger(t);
+  });
+}
+
+/** Emails the League emails what happened since the last summary. Nothing happened, nothing sent. */
+function sendDailySummary() {
+  var props = PropertiesService.getScriptProperties();
+  var now = new Date();
+  var since = props.getProperty('LAST_SUMMARY_AT') || new Date(now.getTime() - 864e5).toISOString();
+  var until = now.toISOString();
+  var settings = getSettings_();
+  var teams = getTeams_();
+  var name = function (id) { var t = teams.filter(function (x) { return x.id === id; })[0]; return t ? t.name : id; };
+  var inWindow = function (t) { return !!t && t > since && t <= until; };
+  var results = getResults_();
+
+  var confirmed = results.filter(function (r) { return r.status === 'confirmed' && inWindow(r.respondedAt) && !r.resolvedAt; });
+  var disputed = results.filter(function (r) { return inWindow(r.respondedAt) && (r.status === 'disputed' || r.resolvedAt); });
+  var resolved = results.filter(function (r) { return inWindow(r.resolvedAt); });
+  var open = results.filter(function (r) { return r.status === 'disputed'; });
+  props.setProperty('LAST_SUMMARY_AT', until);
+  if (!confirmed.length && !disputed.length && !resolved.length) return false;
+
+  var line = function (r, extra) {
+    return '<li style="margin:0 0 8px"><strong>' + esc_(name(r.homeTeamId)) + ' v ' + esc_(name(r.awayTeamId)) + '</strong>' +
+      (r.division ? ' <span style="color:#5d6b63">(' + esc_(r.division) + ')</span>' : '') + '<br>' +
+      esc_(scoreText_(r.sets)) + ' <span style="color:#5d6b63">home first</span> · winner ' + esc_(name(r.winnerTeamId)) +
+      (extra ? '<br><span style="color:#5d6b63">' + esc_(extra) + '</span>' : '') + '</li>';
+  };
+  var section = function (title, items, render) {
+    return items.length ? '<h3 style="margin:18px 0 8px;font-size:16px">' + esc_(title) + ' (' + items.length + ')</h3>' +
+      '<ul style="margin:0;padding-left:18px">' + items.map(render).join('') + '</ul>' : '';
+  };
+  var html = emailShell_(settings, "Today's results",
+    section('Confirmed', confirmed, function (r) { return line(r); }) +
+    section('Disputed', disputed, function (r) { return line(r, 'Reason: ' + (r.disputeReason || 'none given')); }) +
+    section('Disputes resolved', resolved, function (r) {
+      return line(r, (r.status === 'void' ? 'Voided' : 'Confirmed') + ' by ' + r.resolvedBy + (r.resolutionNote ? ': ' + r.resolutionNote : ''));
+    }) +
+    '<p style="margin:18px 0 0">' + (open.length ? open.length + ' disputed result' + (open.length > 1 ? 's are' : ' is') +
+      ' still waiting for a league admin.' : 'No disputes are waiting.') + '</p>',
+    'Sent once a day to the League emails on the Settings tab.');
+  var counts = [[confirmed, 'confirmed'], [disputed, 'disputed'], [resolved, 'resolved']]
+    .filter(function (c) { return c[0].length; }).map(function (c) { return c[0].length + ' ' + c[1]; }).join(', ');
+  return sendEmail_('daily_summary', settings.leagueEmails, settings.leagueName + ': daily summary (' + counts + ')', html, '');
+}
+
+/** Logs how many emails Gmail will still send today. Sign-in codes stop when it gets low. */
+function checkEmailQuota() {
+  console.log('Emails left today: ' + MailApp.getRemainingDailyQuota() + ' (sign-in codes stop at ' + EMAILS_KEPT_FOR_RESULTS + ')');
 }
 
 /** Signs everyone out of the website (they sign in again with a new code). */

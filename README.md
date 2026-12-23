@@ -4,8 +4,8 @@ A members-only website for a tennis league. It's hosted free on GitHub Pages, an
 
 - **Sign in:** only emails on the league's members list can sign in. Each person gets a one-time code by email, so there are no passwords.
 - **Log a win:** the **winning captain** enters the score: two sets, plus a championship tiebreak at one set all, entered as 1-0 to the team that won it.
-- **Confirm:** the **losing captain** is emailed and confirms the result, or disputes it with a reason. The league is emailed either way.
-- **Resolve disputes:** a **league admin** opens the **Disputes** page and confirms the result as logged, corrects the score, or voids it. Both captains and the league are emailed the outcome.
+- **Confirm:** the **losing captain** is emailed and confirms the result, or disputes it with a reason. The player who logged it is emailed either way, and the league gets a **daily summary**.
+- **Resolve disputes:** a **league admin** opens the **Disputes** page and confirms the result as logged, corrects the score, or voids it. The player who logged it and the player who disputed it are emailed the outcome.
 - **Results:** confirmed results go straight into each division's league table, alongside a list of matches.
 - **Points:** 5 for a 2-0 win, 4 for a 2-1 win, 2 for a 1-2 loss, 1 for a 0-2 loss. Teams level on points are split by set difference, then game difference. The championship tiebreak counts as one set and one game.
 
@@ -64,7 +64,7 @@ Do this signed in to the Google account that the emails should come from, ideall
   - League name.
   - Current season (e.g. `2026`).
   - Site link: `https://samelgar141-netizen.github.io/Tennis-Results-Webpage/`
-  - League emails: who is told when a result is confirmed or disputed (comma separated).
+  - League emails: who gets the daily summary of confirmed, disputed and resolved results (comma separated). To switch the summary on, run **`installDailySummary`** once from the script editor (it sends at about 8pm, and only on days something happened). `removeDailySummary` switches it off.
   - Optionally, a reply-to address.
 - **Teams:** one row per team.
   - **Team ID:** a short, lowercase code with no spaces, like `sutton`. Don't change it once the team has results.
@@ -115,7 +115,7 @@ Everything is done in the Google Sheet (no code needed), apart from disputes, wh
 
 - **People:** add or delete rows on **Members**. Changes take effect on the member's next click.
 - **Teams:** edit **Teams**. Renaming is fine; changing a Team ID isn't, once it has results.
-- **Disputes:** the easiest way is the site's **Disputes** page, signed in as an `admin`: confirm as logged, correct the score, or void, with an optional note. When a result is disputed, every admin who isn't on either team is emailed a link to the Disputes page. Both captains and the League emails get the outcome, and the result row records who resolved it, when, and the note. You can also do it by hand on **Results**, but then nobody is emailed:
+- **Disputes:** the easiest way is the site's **Disputes** page, signed in as an `admin`: confirm as logged, correct the score, or void, with an optional note. When a result is disputed, every admin who isn't on either team is emailed a link to the Disputes page. The player who logged it and the player who disputed it get the outcome (and it's in the daily summary), and the result row records who resolved it, when, and the note. You can also do it by hand on **Results**, but then nobody is emailed:
   - correct the **Score** (home team first, e.g. `6-4, 3-6, 1-0`, with the tiebreak as 1-0 or 0-1) and set **Status** to `confirmed`; the winner follows the score; or
   - set **Status** to `void` so the winning captain can log it again.
 - **New season:** change **Current season** on **Settings**. Old seasons stay viewable from the season picker on the site.
@@ -148,3 +148,15 @@ tests/                  server, browser and integration tests (see tests/README.
 ```
 
 To swap backends later (for example to a hosted database), write another `js/api/*.js` with the same functions.
+
+### Emails and Gmail's daily limit
+
+A free Gmail account can email about 100 recipients a day from Apps Script. To stay well inside it, the site sends:
+
+- **Result logged:** both players on the losing team (either can confirm).
+- **Confirmed or disputed:** only the player who logged it.
+- **Disputed:** every league admin who isn't on either team.
+- **Dispute resolved:** the player who logged it and the player who disputed it.
+- **League emails:** one daily summary instead of an email per result.
+
+That's about three emails per result, plus sign-in codes (a sign-in lasts 30 days). Run `checkEmailQuota` in the script editor to see how many are left today. If you regularly run short, a Google Workspace account raises the limit to 1,500 a day.
