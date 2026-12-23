@@ -91,7 +91,7 @@ test('results page shows the table and only confirmed matches', async () => {
   await page.click('.switch');
   assert.ok(await page.$('.match.status-pending'), 'pending shown with the toggle');
   assert.ok(await page.$('.match.status-disputed .dispute-reason'));
-  await page.click('.tab:has-text("Division 2")');
+  await page.selectOption('#division', 'Division 2');
   assert.equal(await page.$$eval('.standings tbody tr', (t) => t.length), 3);
   await shot('results');
 });

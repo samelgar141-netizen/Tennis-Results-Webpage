@@ -311,13 +311,12 @@ function renderResults(main) {
       eyebrow: `Season ${state.season}`,
       title: 'League Results',
       lede: `${state.teams.filter((t) => t.active !== false).length} teams · ${divs.length} division${divs.length === 1 ? '' : 's'} · ${confirmedCount} confirmed match${confirmedCount === 1 ? '' : 'es'}`,
-      actions: [seasonSelect, isCaptain() ? h('a', { href: '#/log', class: 'btn btn-primary' }, icon('plus'), 'Log a win') : null]
+      actions: [divs.length > 1 ? h('select', {
+        id: 'division', 'aria-label': 'Division', class: 'select',
+        onchange: (ev) => { state.division = ev.target.value; route(); }
+      }, divs.map((d) => h('option', { value: d, selected: d === state.division }, d))) : null,
+      seasonSelect, isCaptain() ? h('a', { href: '#/log', class: 'btn btn-primary' }, icon('plus'), 'Log a win') : null]
     }),
-    divs.length > 1 ? h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Division' }, divs.map((d) =>
-      h('button', {
-        type: 'button', role: 'tab', class: 'tab', 'aria-selected': String(d === state.division),
-        onclick: () => { state.division = d; route(); }
-      }, d))) : null,
     needsMyConfirmation().length ? h('a', { href: '#/confirm', class: 'callout callout-warn' }, icon('inbox'),
       h('span', {}, h('strong', {}, `${needsMyConfirmation().length} result${needsMyConfirmation().length > 1 ? 's' : ''} waiting for your confirmation.`), ' Review now →')) : null,
     disputesToResolve().length ? h('a', { href: '#/disputes', class: 'callout callout-warn' }, icon('flag'),
