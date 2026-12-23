@@ -404,6 +404,23 @@ main { flex: 1; outline: none; }
 .standings .pts { font-weight: 700; color: var(--win); }
 .standings thead .pts { color: var(--gold); }
 .table-wrap:has(+ .points-key) { margin-bottom: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.results-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; min-width: 0; }
+.results-matrix { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; table-layout: fixed; min-width: 520px; }
+.results-matrix th, .results-matrix td { border: 1px solid var(--line); padding: 8px 6px; text-align: center; vertical-align: middle; }
+.results-matrix thead th { background: var(--green-900); color: rgba(243, 239, 226, .85); font: 600 .7rem/1 var(--font); letter-spacing: .1em; padding: 12px 6px; border-color: var(--green-900); }
+.results-matrix thead .rm-corner { text-align: left; padding-left: 26px; width: 30%; }
+.results-matrix .rm-team { text-align: left; padding-left: 26px; }
+.rm-id { display: block; font: 700 .72rem/1 var(--font); letter-spacing: .08em; color: var(--gold-ink); }
+.rm-name { display: block; margin-top: 4px; font-weight: 600; font-size: .86rem; line-height: 1.25; }
+.results-matrix tr.is-mine th.rm-team { background: var(--mine-bg); }
+.rm-self { background: var(--green-950); }
+.rm-game + .rm-game { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.rm-pts { display: block; font-weight: 700; font-size: 1.05rem; line-height: 1.1; }
+.rm-won .rm-pts { color: var(--win); }
+.rm-lost .rm-pts { color: var(--muted); }
+.rm-score { display: block; margin-top: 3px; font-size: .72rem; color: var(--muted); white-space: nowrap; }
+.rm-wrap + .rm-key { border-top: 0; }
 .points-key { margin: 0 -26px -26px; padding: 14px 26px 18px; font-size: .82rem; line-height: 1.5; color: var(--muted); border-top: 1px solid var(--line); }
 .resolve-panel { gap: 16px; }
 .resolve-title { font-weight: 600; }
@@ -464,6 +481,7 @@ main { flex: 1; outline: none; }
   .standings th:first-child, .standings td:first-child { padding-left: 14px; }
   .standings th:last-child, .standings td:last-child { padding-right: 14px; }
   .points-key { margin: 0 -20px -20px; padding: 12px 14px 14px; }
+  .results-matrix thead .rm-corner, .results-matrix .rm-team { padding-left: 14px; }
   .hide-sm { display: none; }
   .log-grid { grid-template-columns: 1fr; }
   .scoreboard-input .sb-row { grid-template-columns: minmax(0, 1fr) repeat(3, 3.2rem); gap: 6px; }

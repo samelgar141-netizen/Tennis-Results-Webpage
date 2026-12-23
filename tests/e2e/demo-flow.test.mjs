@@ -77,6 +77,16 @@ test('results page shows the table and only confirmed matches', async () => {
   const pts = await page.$$eval('.standings tbody .pts', (td) => td.map((x) => Number(x.textContent)));
   assert.deepEqual(pts, [...pts].sort((a, b) => b - a), 'ranked by points');
   assert.match(await page.textContent('.points-key'), /5 for a 2–0 win, 4 for a 2–1 win, 2 for a 1–2 loss, 1 for a 0–2 loss/);
+  // Results grid: Team IDs on both axes, a blank diagonal, each cell from the row team's point of view.
+  const ids = await page.$$eval('.results-matrix thead th', (th) => th.slice(1).map((x) => x.textContent));
+  assert.deepEqual(ids, [...ids].sort());
+  assert.equal(await page.$$eval('.results-matrix .rm-self', (c) => c.length), ids.length);
+  const cells = await page.$$eval('.results-matrix tbody tr', (rows) => rows.map((tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent)));
+  for (let i = 0; i < ids.length; i++) for (let j = 0; j < ids.length; j++) {
+    if (i === j || !/\d/.test(cells[i][j])) continue;
+    const [p1] = cells[i][j].match(/^\d/); const [p2] = cells[j][i].match(/^\d/);
+    assert.equal(Number(p1) + Number(p2), 6, `points in ${ids[i]} v ${ids[j]} add up to 6 (5+1 or 4+2)`);
+  }
   assert.equal(await page.$$eval('.match.status-pending', (m) => m.length), 0, 'pending hidden by default');
   await page.click('.switch');
   assert.ok(await page.$('.match.status-pending'), 'pending shown with the toggle');
