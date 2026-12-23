@@ -305,12 +305,11 @@ function renderResults(main) {
     }
   }, state.league.seasons.map((s) => h('option', { value: s, selected: s === state.season }, `Season ${s}`)));
 
-  const confirmedCount = state.results.filter((r) => r.status === 'confirmed').length;
   setPage(main,
     pageHero({
       eyebrow: `Season ${state.season}`,
       title: 'League Results',
-      lede: `${state.teams.filter((t) => t.active !== false).length} teams · ${divs.length} division${divs.length === 1 ? '' : 's'} · ${confirmedCount} confirmed match${confirmedCount === 1 ? '' : 'es'}`,
+      lede: state.division || '',
       actions: [divs.length > 1 ? h('select', {
         id: 'division', 'aria-label': 'Division', class: 'select',
         onchange: (ev) => { state.division = ev.target.value; route(); }
