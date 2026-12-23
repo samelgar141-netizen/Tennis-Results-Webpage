@@ -152,7 +152,7 @@ test('logging a win saves it as pending and emails the losing captains', async (
   assert.equal(gas.sent.at(-1).to, 'captain.oakfield@example.com,vice.oakfield@example.com');
 });
 
-test('the losing captain confirms and the league is emailed', async () => {
+test('the losing captain confirms and the player who logged it is emailed', async () => {
   await signOut();
   assert.equal(await page.evaluate(() => localStorage.getItem('tennis-session')), null);
   await signIn('captain.oakfield@example.com');
@@ -161,7 +161,8 @@ test('the losing captain confirms and the league is emailed', async () => {
   await page.click('.match-actions button:has-text("Confirm result")');
   await page.waitForSelector('.toast-info.show');
   assert.equal(gas.sheet('Results').objects()[0].Status, 'confirmed');
-  assert.deepEqual(gas.sent.slice(-2).map((m) => m.to), ['league-secretary@example.com,results@example.com', 'captain.sutton@example.com']);
+  assert.equal(gas.sent.at(-1).to, 'captain.sutton@example.com');
+  assert.match(gas.sent.at(-1).subject, /Your result was confirmed/);
 });
 
 test('the confirmed result shows in the table and match list', async () => {

@@ -244,13 +244,14 @@ describe('confirming a result', () => {
     gas.sent.length = 0;
   });
 
-  test('the losing captain confirms; the league and the winner are told', () => {
+  test('the losing captain confirms; only the player who logged it is emailed', () => {
+    gas.sheet('Members').appendRow(['partner.sutton@example.com', 'Pat Partner', 'captain', 'sutton']);
     assert.equal(ok(gas.call('respond', { token: oak, resultId: id, decision: 'confirm' })), 'confirmed');
     const [row] = gas.sheet('Results').objects();
     assert.equal(row.Status, 'confirmed');
     assert.equal(row['Responded by'], 'captain.oakfield@example.com');
-    assert.deepEqual(gas.sent.map((m) => m.to), ['league-secretary@example.com,results@example.com', 'captain.sutton@example.com']);
-    assert.equal(gas.sent[0].subject, 'Result confirmed: Sutton Tennis Club beat Oakfield LTC');
+    assert.deepEqual(gas.sent.map((m) => m.to), ['captain.sutton@example.com'], 'not the partner, not the league');
+    assert.equal(gas.sent[0].subject, 'Your result was confirmed: Sutton Tennis Club v Oakfield LTC');
     err(gas.call('respond', { token: oak, resultId: id, decision: 'dispute', reason: 'x' }), /already been confirmed/);
   });
 
@@ -407,7 +408,7 @@ describe('resolving disputes', () => {
     assert.equal(row(id).Status, 'disputed');
   });
 
-  test('confirm as logged: counts in the table, captains and league emailed, audit trail kept', () => {
+  test('confirm as logged: counts in the table, the two players involved emailed, audit trail kept', () => {
     const { id, admin } = disputed();
     gas.sent.length = 0;
     assert.equal(ok(gas.call('resolveDispute', { token: admin, resultId: id, decision: 'confirm', note: 'Checked the scorecard' })), 'confirmed');
@@ -420,7 +421,7 @@ describe('resolving disputes', () => {
     assert.equal(table(admin).find((x) => x.id === id).status, 'confirmed');
     assert.equal(gas.sent.length, 1);
     const to = gas.sent[0].to.split(',');
-    for (const e of ['captain.sutton@example.com', 'captain.oakfield@example.com', 'vice.oakfield@example.com', 'league-secretary@example.com', 'results@example.com']) assert.ok(to.includes(e), e);
+    assert.deepEqual(to.sort(), ['captain.oakfield@example.com', 'captain.sutton@example.com'], 'who logged it and who disputed it');
     assert.match(gas.sent[0].subject, /Dispute resolved: Sutton Tennis Club beat Oakfield LTC/);
     assert.match(gas.sent[0].htmlBody, /Checked the scorecard/);
     err(gas.call('resolveDispute', { token: admin, resultId: id, decision: 'void' }), /no longer disputed/);
@@ -486,4 +487,54 @@ test('a dispute emails the league admins who can resolve it, with a link to the 
   gas.sent.length = 0;
   ok(gas.call('respond', { token: signIn(gas, 'captain.hillview@example.com'), resultId: id2, decision: 'confirm' }));
   assert.ok(!gas.sent.some((m) => /Dispute to resolve/.test(m.subject)));
+});
+
+
+describe('daily summary for the league', () => {
+  const summaries = () => gas.sent.filter((m) => /daily summary/.test(m.subject));
+
+  test('installDailySummary schedules one evening run, and running it again replaces it', () => {
+    gas.context.installDailySummary();
+    gas.context.installDailySummary();
+    assert.deepEqual(gas.state.triggers.map((t) => [t.fn, t.everyDays, t.atHour]), [['sendDailySummary', 1, 20]]);
+    gas.context.removeDailySummary();
+    assert.equal(gas.state.triggers.length, 0);
+  });
+
+  test('summarises confirmed, disputed and resolved results once, and stays quiet on empty days', () => {
+    assert.equal(gas.context.sendDailySummary(), false, 'nothing to report, nothing sent');
+    const sutton = signIn(gas, 'captain.sutton@example.com');
+    const a = ok(win(sutton));
+    const b = ok(win(sutton, { opponentId: 'hillview' }));
+    clock += 61e3;
+    ok(gas.call('respond', { token: signIn(gas, 'captain.oakfield@example.com'), resultId: a, decision: 'confirm' }));
+    clock += 61e3;
+    ok(gas.call('respond', { token: signIn(gas, 'captain.hillview@example.com'), resultId: b, decision: 'dispute', reason: 'Set 2 was <7-5>' }));
+    clock += 3600e3;
+    gas.sent.length = 0;
+    assert.equal(gas.context.sendDailySummary(), true);
+    const [mail] = summaries();
+    assert.equal(mail.to, 'league-secretary@example.com,results@example.com');
+    assert.match(mail.subject, /daily summary \(1 confirmed, 1 disputed\)/);
+    assert.match(mail.htmlBody, /Confirmed \(1\)[\s\S]*Sutton Tennis Club v Oakfield LTC/);
+    assert.match(mail.htmlBody, /Disputed \(1\)[\s\S]*Set 2 was &lt;7-5&gt;/);
+    assert.match(mail.htmlBody, /1 disputed result is still waiting/);
+
+    // Next day: the dispute is resolved; only that is reported.
+    clock += 864e5;
+    gas.sheet('Members').appendRow(['secretary@example.com', 'Sue Secretary', 'admin', '']);
+    ok(gas.call('resolveDispute', { token: signIn(gas, 'secretary@example.com'), resultId: b, decision: 'void', note: 'Replay it' }));
+    clock += 3600e3;
+    gas.sent.length = 0;
+    gas.context.sendDailySummary();
+    const [next] = summaries();
+    assert.match(next.subject, /\(1 resolved\)/);
+    assert.match(next.htmlBody, /Disputes resolved \(1\)[\s\S]*Voided by secretary@example.com: Replay it/);
+    assert.doesNotMatch(next.htmlBody, /Oakfield/, 'yesterday\'s results are not repeated');
+    assert.match(next.htmlBody, /No disputes are waiting/);
+
+    clock += 864e5;
+    gas.sent.length = 0;
+    assert.equal(gas.context.sendDailySummary(), false);
+  });
 });

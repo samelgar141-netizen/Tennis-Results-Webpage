@@ -72,7 +72,7 @@ export function createGas({ now = () => Date.now() } = {}) {
   const cache = new Map();
   const props = new Map();
   const sent = [];
-  const state = { quota: 100, lockFree: true, locks: 0 };
+  const state = { quota: 100, lockFree: true, locks: 0, triggers: [] };
   const builder = () => new Proxy({}, { get: (t, k) => (k === 'build' ? () => ({}) : () => builder()) });
 
   const globals = {
@@ -101,6 +101,15 @@ export function createGas({ now = () => Date.now() } = {}) {
     MailApp: {
       getRemainingDailyQuota: () => state.quota,
       sendEmail: (o) => { if (state.mailBroken) throw new Error('Service invoked too many times'); state.quota -= o.to.split(',').length; sent.push(o); }
+    },
+    ScriptApp: {
+      getProjectTriggers: () => state.triggers.map((t) => ({ getHandlerFunction: () => t.fn, _t: t })),
+      deleteTrigger: (t) => { state.triggers = state.triggers.filter((x) => x !== t._t); },
+      newTrigger: (fn) => {
+        const t = { fn };
+        const b = { timeBased: () => b, everyDays: (n) => { t.everyDays = n; return b; }, atHour: (h) => { t.atHour = h; return b; }, create: () => { state.triggers.push(t); return t; } };
+        return b;
+      }
     },
     Session: { getScriptTimeZone: () => 'Europe/London', getEffectiveUser: () => ({ getEmail: () => 'owner@example.com' }) },
     ContentService: {

@@ -151,7 +151,8 @@ test('the winner sees it waiting; the loser confirms it and the league is told',
   await page.waitForSelector('.toast-info.show');
   assert.equal(await page.$('.nav-link .badge-count'), null);
   const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v4')).inbox);
-  assert.deepEqual(inbox.slice(0, 2).map((m) => m.to).sort(), ['captain@sutton.demo', 'league@league.demo']);
+  assert.equal(inbox[0].to, 'captain@sutton.demo', 'only the player who logged it is emailed');
+  assert.match(inbox[0].subject, /confirmed/);
   await page.click('.nav-link:has-text("Results")');
   await page.waitForSelector('.standings');
   const hillview = await page.$eval('.standings tbody', (tb) => [...tb.rows].find((r) => r.textContent.includes('Hillview')).cells[2].textContent);
@@ -199,7 +200,7 @@ test('a league admin resolves a dispute by correcting the score', async () => {
 
   const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v4')).inbox);
   const sent = inbox.filter((m) => /score corrected/.test(m.subject));
-  assert.deepEqual(sent.map((m) => m.to).sort(), ['captain@hillview.demo', 'captain@oakfield.demo', 'league@league.demo']);
+  assert.deepEqual(sent.map((m) => m.to), ['captain@hillview.demo'], 'the player who logged it (the seeded dispute has no recorded disputer)');
   await page.click('.nav-link:has-text("Results")');
   await page.waitForSelector('.standings');
   const match = await page.$$eval('.match', (ms) => ms.find((m) => /Hillview/.test(m.textContent) && /Oakfield/.test(m.textContent) && m.querySelectorAll('.sb-tb').length)?.querySelector('.is-winner')?.textContent);
