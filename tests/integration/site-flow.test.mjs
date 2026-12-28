@@ -173,6 +173,22 @@ test('the confirmed result shows in the table and match list', async () => {
   assert.deepEqual(top, ['Sutton Tennis Club', '1']);
 });
 
+test('an unfinished match at one set all is saved with no winner, flagged Unfinished', async () => {
+  await page.click('.nav-link:has-text("Log a win")');
+  await page.selectOption('#opponent', 'hillview');
+  await page.check('#unfinished');
+  const scores = [[6, 4], [3, 6]];
+  for (let set = 0; set < 2; set++) for (let side = 0; side < 2; side++) {
+    await page.fill(`input[data-side="${side}"][data-set="${set}"]`, String(scores[set][side]));
+  }
+  await page.click('.log-card button[type=submit]');
+  await page.waitForSelector('.success');
+  const row = gas.sheet('Results').objects().at(-1);
+  assert.deepEqual([row['Home team'], row['Away team'], row.Winner, row['Score (home first)'], row.Unfinished, row.Status],
+    ['oakfield', 'hillview', '', '6-4, 3-6', 'yes', 'pending']);
+  assert.match(gas.sent.at(-1).subject, /Please confirm: Oakfield LTC v Hillview Racquets \(unfinished\)/);
+});
+
 test('being removed from the Members tab signs you out on the next request', async () => {
   gas.sheet('Members').rows.splice(2, 1); // captain.oakfield
   await page.reload();

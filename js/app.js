@@ -2,7 +2,7 @@ import { config } from './config.js';
 import { createAppsScriptApi } from './api/appsscript.js';
 import { createDemoApi } from './api/demo.js';
 import { h, icon, formatDate, todayIso, initials, toast, busy } from './dom.js';
-import { validateScore, isValidSet, POINTS, matchPoints } from './scoring.js';
+import { validateScore, isValidSet, POINTS, UNFINISHED_POINTS, matchPoints } from './scoring.js';
 import { computeStandings } from './standings.js';
 
 const api = config.appsScriptUrl ? createAppsScriptApi(config) : createDemoApi();
@@ -24,10 +24,13 @@ const state = {
 // ---------------------------------------------------------------------------
 
 const teamName = (id) => state.teams.find((t) => t.id === id)?.name ?? id;
-const loserOf = (r) => (r.winnerTeamId === r.homeTeamId ? r.awayTeamId : r.homeTeamId);
+// The team that logged a result (the winner, or the team ahead or, at one set
+// all in an unfinished match, the home team) and the team that confirms it.
+const loggerOf = (r) => r.winnerTeamId || r.homeTeamId;
+const confirmerOf = (r) => (loggerOf(r) === r.homeTeamId ? r.awayTeamId : r.homeTeamId);
 const isCaptain = () => !!state.profile?.teamId && ['captain', 'admin'].includes(state.profile.role);
 const needsMyConfirmation = () =>
-  isCaptain() ? state.results.filter((r) => r.status === 'pending' && loserOf(r) === state.profile.teamId) : [];
+  isCaptain() ? state.results.filter((r) => r.status === 'pending' && confirmerOf(r) === state.profile.teamId) : [];
 const isAdmin = () => state.profile?.role === 'admin';
 const involvesMyTeam = (r) => !!state.profile?.teamId && [r.homeTeamId, r.awayTeamId].includes(state.profile.teamId);
 // Disputes an admin can resolve (not ones involving their own team).
@@ -153,7 +156,9 @@ function renderSignIn() {
     h('section', { class: 'signin-hero' },
       courtArt(),
       h('div', { class: 'signin-hero-inner' },
-        h('div', { class: 'brand brand-light' }, crest(), h('span', { class: 'brand-name' }, config.leagueName)),
+        h('div', { class: 'signin-brand' },
+          h('img', { class: 'signin-logo', src: 'img/logo.png', alt: 'Sutton Coldfield Padel', width: '300', height: '207' }),
+          h('span', { class: 'brand-name' }, config.leagueName)),
         h('h1', {}, 'Every result, ', h('span', { class: 'accent' }, 'confirmed'), '.'),
         h('p', {}, 'Winning captains log the score, losing captains confirm it, and the league table updates itself.'),
         h('ul', { class: 'hero-points' },
@@ -189,8 +194,9 @@ function courtArt() {
   return svg;
 }
 
+// The club's racket badge (img/logo-mark.png); the full logo is on the sign-in page.
 function crest() {
-  return h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, icon('ball'));
+  return h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, h('img', { src: 'img/logo-mark.png', alt: '', width: '46', height: '46' }));
 }
 
 // Every page: a full-width title band, then the page itself.
@@ -327,6 +333,7 @@ function renderResults(main) {
         standingsTable(standings),
         h('p', { class: 'points-key' }, h('strong', {}, 'Points: '),
           `${POINTS.won20} for a 2–0 win, ${POINTS.won21} for a 2–1 win, ${POINTS.lost21} for a 1–2 loss, ${POINTS.lost20} for a 0–2 loss. `,
+          `Unfinished (U): ${UNFINISHED_POINTS.level} each at one set all; ${UNFINISHED_POINTS.ahead} to the team a set up, ${UNFINISHED_POINTS.behind} to the other. `,
           'Ties are split on set difference, then game difference. A championship tiebreak counts as one set and one game.')),
       h('section', { class: 'card', 'aria-labelledby': 'grid-title' },
         h('div', { class: 'card-head' }, h('h2', { id: 'grid-title' }, 'Results grid')),
@@ -362,7 +369,7 @@ function standingsTable(rows) {
         h('td', { class: 'num', title: `Sets won–lost: ${r.setsFor}–${r.setsAgainst}` }, signed(r.setDiff)),
         h('td', { class: 'num', title: `Games won–lost: ${r.gamesFor}–${r.gamesAgainst}` }, signed(r.gameDiff)),
         h('td', { class: 'num pts' }, r.points),
-        h('td', { class: 'hide-sm' }, h('span', { class: 'form' }, r.form.map((f) => h('span', { class: `form-dot form-${f}`, title: f === 'W' ? 'Won' : 'Lost' }, f)))))))));
+        h('td', { class: 'hide-sm' }, h('span', { class: 'form' }, r.form.map((f) => h('span', { class: `form-dot form-${f}`, title: { W: 'Won', L: 'Lost', U: 'Unfinished' }[f] }, f)))))))));
 }
 
 // The championship tiebreak is scored 1-0: typing 1 (or 0) in one team's TB
@@ -388,9 +395,12 @@ function resultsMatrix(teams, results) {
     return h('td', { class: 'rm-cell' }, games.map((r) => {
       const sets = r.sets.map(([hm, aw]) => (r.homeTeamId === row.id ? [hm, aw] : [aw, hm]));
       const won = sets.filter(([x, y]) => x > y).length, lost = sets.length - won;
-      return h('div', { class: `rm-game ${won > lost ? 'rm-won' : 'rm-lost'}`, title: formatDate(r.matchDate) },
-        h('span', { class: 'rm-pts' }, matchPoints(won, lost)),
-        h('span', { class: 'rm-score' }, sets.map(([x, y]) => `${x}–${y}`).join(', ')));
+      const unfinished = !!r.unfinished;
+      const pts = matchPoints(won, lost, { unfinished }), theirs = matchPoints(lost, won, { unfinished });
+      return h('div', { class: `rm-game ${pts > theirs ? 'rm-won' : pts < theirs ? 'rm-lost' : 'rm-level'}`, title: formatDate(r.matchDate) + (unfinished ? ' · unfinished' : '') },
+        h('span', { class: 'rm-pts' }, pts),
+        h('span', { class: 'rm-score' }, sets.map(([x, y]) => `${x}–${y}`).join(', ')),
+        unfinished ? h('span', { class: 'rm-unf' }, 'Unfinished') : null);
     }));
   };
   return [h('div', { class: 'table-wrap rm-wrap' },
@@ -420,9 +430,10 @@ function matchCard(r, { actions = null } = {}) {
         return h('span', { class: `sb-score${mine > theirs ? ' sb-set-won' : ''}${i === 2 ? ' sb-tb' : ''}` }, mine);
       }));
   };
-  return h('article', { class: `match status-${r.status}` },
+  return h('article', { class: `match status-${r.status}${r.unfinished ? ' is-unfinished' : ''}` },
     h('div', { class: 'match-meta' },
       h('span', {}, formatDate(r.matchDate)),
+      r.unfinished ? h('span', { class: 'pill pill-unfinished' }, r.sets.length === 2 ? 'Unfinished · one set all' : 'Unfinished') : null,
       r.status !== 'confirmed' ? h('span', { class: `pill pill-${r.status}` }, STATUS_LABEL[r.status]) : null),
     h('div', { class: 'scoreboard', role: 'group', 'aria-label': `${teamName(r.homeTeamId)} v ${teamName(r.awayTeamId)}` },
       h('div', { class: 'sb-row sb-head', 'aria-hidden': 'true' }, h('span', { class: 'sb-team' }, ''), h('span', { class: 'sb-score' }, '1'),
@@ -448,10 +459,10 @@ function renderLog(main) {
   const p = state.profile;
   const opponents = state.teams.filter((t) => t.active !== false && t.division === p.division && t.id !== p.teamId);
   // The team logging the win is always recorded as the home team.
-  const form = { opponentId: '', date: todayIso() };
+  const form = { opponentId: '', date: todayIso(), unfinished: false };
 
   const opponent = h('select', { id: 'opponent', class: 'select', required: true },
-    h('option', { value: '' }, 'Choose the team you beat…'),
+    h('option', { value: '' }, 'Choose your opponent…'),
     opponents.map((t) => h('option', { value: t.id }, t.name)));
   const date = h('input', { id: 'match-date', type: 'date', class: 'input', required: true, value: form.date, max: todayIso() });
   // Scoreboard input: your team, then the opponent; columns set 1, set 2, tiebreak.
@@ -467,6 +478,11 @@ function renderLog(main) {
     h('div', { class: 'sb-row sb-head' }, h('span', { class: 'sb-team' }), h('span', { class: 'sb-score' }, 'Set 1'), h('span', { class: 'sb-score' }, 'Set 2'), tbHead),
     [0, 1].map((side) => h('div', { class: 'sb-row' }, h('span', { class: 'sb-team' }, nameCells[side]), inputs[side])));
 
+  // Unfinished match (e.g. stopped by rain or time): only completed sets, no tiebreak.
+  const unfinishedBox = h('input', { id: 'unfinished', type: 'checkbox' });
+  const FINISHED_HINT = 'Best of two sets. At one set all, a championship tiebreak decides the match: enter it as 1–0 to the team that won it, not the points.';
+  const UNFINISHED_HINT = `Enter only the sets that were completed, and leave out the set that wasn't finished. One set all: ${UNFINISHED_POINTS.level} points each. One set up: ${UNFINISHED_POINTS.ahead} points to the team ahead, ${UNFINISHED_POINTS.behind} to the team behind, and the team ahead logs it.`;
+  const hint = h('p', { class: 'hint' }, FINISHED_HINT);
   const summary = h('div', { class: 'verdict', role: 'status', 'aria-live': 'polite' });
   const submit = h('button', { class: 'btn btn-primary btn-lg', type: 'submit', disabled: true }, icon('check'), 'Send for confirmation');
 
@@ -487,6 +503,8 @@ function renderLog(main) {
   function update() {
     form.opponentId = opponent.value;
     form.date = date.value;
+    form.unfinished = unfinishedBox.checked;
+    hint.textContent = form.unfinished ? UNFINISHED_HINT : FINISHED_HINT;
     const { home, away } = sides();
     nameCells[0].textContent = home ? teamName(home) : 'Opponent';
     nameCells[1].textContent = away ? teamName(away) : 'Opponent';
@@ -498,14 +516,31 @@ function renderLog(main) {
       return Number(a) > Number(b) ? 'home' : 'away';
     };
     const w1 = setWinner(0), w2 = setWinner(1);
-    const tbOpen = !!w1 && !!w2 && w1 !== w2;
+    const tbOpen = !form.unfinished && !!w1 && !!w2 && w1 !== w2;
     inputs.forEach((row) => { row[2].disabled = !tbOpen; if (!tbOpen) row[2].value = ''; });
     tbHead.classList.toggle('is-off', !tbOpen);
 
     let kind = 'idle', text = 'Enter the score, your team first.', ok = false;
     const { sets, incomplete } = readSets();
     if (!form.opponentId) text = 'Choose your opponent to start.';
-    else if (!incomplete && sets.length >= 2 && (!tbOpen || sets.length === 3)) {
+    else if (form.unfinished) {
+      if (!incomplete && sets.length >= 1) {
+        try {
+          const { winner } = validateScore(sets, { unfinished: true });
+          const aheadId = winner === 'home' ? home : winner === 'away' ? away : null;
+          if (!aheadId) {
+            kind = 'win'; ok = true;
+            text = `Unfinished at one set all: ${UNFINISHED_POINTS.level} points each. ${teamName(form.opponentId)}'s captain will be asked to confirm.`;
+          } else if (aheadId === p.teamId) {
+            kind = 'win'; ok = true;
+            text = `Unfinished with ${teamName(aheadId)} a set up: ${UNFINISHED_POINTS.ahead} points to ${teamName(aheadId)}, ${UNFINISHED_POINTS.behind} to ${teamName(form.opponentId)}. Their captain will be asked to confirm.`;
+          } else {
+            kind = 'warn';
+            text = `${teamName(aheadId)} were a set up, so their captain logs it, and you'll be asked to confirm it.`;
+          }
+        } catch (e) { kind = 'error'; text = e.message; }
+      } else text = 'Enter the completed sets, your team first.';
+    } else if (!incomplete && sets.length >= 2 && (!tbOpen || sets.length === 3)) {
       try {
         const { winner } = validateScore(sets);
         const winnerId = winner === 'home' ? home : away;
@@ -527,8 +562,10 @@ function renderLog(main) {
     h('div', { class: 'log-grid' },
       h('label', { class: 'field' }, h('span', {}, 'Opponent'), opponent),
       h('label', { class: 'field' }, h('span', {}, 'Match date'), date)),
-    h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Score'), scoreGrid,
-      h('p', { class: 'hint' }, 'Best of two sets. At one set all, a championship tiebreak decides the match: enter it as 1–0 to the team that won it, not the points.')),
+    h('div', { class: 'field' },
+      h('div', { class: 'score-head' }, h('span', { class: 'field-label' }, 'Score'),
+        h('label', { class: 'switch' }, unfinishedBox, h('span', {}, 'Unfinished match'))),
+      scoreGrid, hint),
     summary,
     h('div', { class: 'form-foot' }, submit));
   formEl.addEventListener('input', update);
@@ -538,7 +575,7 @@ function renderLog(main) {
     if (submit.disabled) return;
     busy(submit, async () => {
       try {
-        await api.submitResult({ opponentId: form.opponentId, venue: 'home', matchDate: form.date, sets: readSets().sets });
+        await api.submitResult({ opponentId: form.opponentId, venue: 'home', matchDate: form.date, sets: readSets().sets, unfinished: form.unfinished });
         await refreshResults();
         const oppName = teamName(form.opponentId);
         setPage(main, pageHero({ eyebrow: `${p.teamName} · ${p.division}`, title: 'Result logged' }), h('section', { class: 'card success' },
@@ -556,7 +593,7 @@ function renderLog(main) {
     pageHero({
       eyebrow: `${p.teamName} · ${p.division}`,
       title: 'Log a win',
-      lede: 'The winning captain logs the score. The losing captain is emailed to confirm it before it counts.'
+      lede: "The winning captain logs the score. The losing captain is emailed to confirm it before it counts. Match not finished? Turn on 'Unfinished match'."
     }),
     formEl);
   update();
@@ -580,7 +617,7 @@ function renderConfirmations(main) {
   }
   const mine = state.profile.teamId;
   const toConfirm = needsMyConfirmation();
-  const waiting = state.results.filter((r) => r.status === 'pending' && r.winnerTeamId === mine);
+  const waiting = state.results.filter((r) => r.status === 'pending' && loggerOf(r) === mine);
   const disputed = state.results.filter((r) => r.status === 'disputed' && [r.homeTeamId, r.awayTeamId].includes(mine));
 
   const section = (title, sub, items, render, emptyText) => h('section', { class: 'confirm-section' },
@@ -641,12 +678,13 @@ function disputeCard(r) {
   const inputs = [0, 1].map((side) => [0, 1, 2].map((set) => h('input', {
     type: 'number', inputmode: 'numeric', min: '0', max: set === 2 ? '1' : '7', class: 'score-input',
     'aria-label': `${set === 2 ? 'Championship tiebreak' : `Set ${set + 1}`}, ${side === 0 ? 'home' : 'away'} team`,
-    value: r.sets[set] ? String(r.sets[set][side]) : '', dataset: { side: String(side), set: String(set) }
+    value: r.sets[set] ? String(r.sets[set][side]) : '', dataset: { side: String(side), set: String(set) },
+    disabled: set === 2 && !!r.unfinished
   })));
   linkTiebreak(inputs);
   const verdict = h('div', { class: 'verdict', role: 'status', 'aria-live': 'polite' });
   const editor = h('div', { class: 'field resolve-score' },
-    h('span', { class: 'field-label' }, 'Correct score (home team first)'),
+    h('span', { class: 'field-label' }, r.unfinished ? 'Correct score (home team first, completed sets only)' : 'Correct score (home team first)'),
     h('div', { class: 'scoreboard scoreboard-input' },
       h('div', { class: 'sb-row sb-head' }, h('span', { class: 'sb-team' }), h('span', { class: 'sb-score' }, 'Set 1'),
         h('span', { class: 'sb-score' }, 'Set 2'), h('span', { class: 'sb-score' }, 'TB')),
@@ -672,11 +710,13 @@ function disputeCard(r) {
     let kind = 'error', text = 'Fill in both scores for each set.';
     if (sets) {
       try {
-        const { winner } = validateScore(sets);
+        const { winner } = validateScore(sets, { unfinished: !!r.unfinished });
         const same = JSON.stringify(sets) === JSON.stringify(r.sets);
+        const who = winner ? teamName(winner === 'home' ? r.homeTeamId : r.awayTeamId) : null;
         kind = same ? 'warn' : 'win';
         text = same ? 'This is the score as logged. Use "Confirm as logged" instead, or change the score.'
-          : `Win for ${teamName(winner === 'home' ? r.homeTeamId : r.awayTeamId)}.`;
+          : !r.unfinished ? `Win for ${who}.`
+          : who ? `Unfinished with ${who} a set up.` : 'Unfinished at one set all.';
       } catch (e) { text = e.message; }
     }
     verdict.className = `verdict verdict-${kind}`;

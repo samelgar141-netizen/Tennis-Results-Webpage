@@ -49,3 +49,15 @@ test('a mix of 2-0 and 2-1 results adds up correctly', () => {
   ], teams);
   assert.deepEqual(rows.map((r) => [r.name, r.points]), [['C', 9], ['B', 5], ['A', 4]]);
 });
+
+test('unfinished: one set all 2 points each; one set up 2 to the team ahead and 1 behind', () => {
+  assert.deepEqual([matchPoints(1, 1, { unfinished: true }), matchPoints(1, 0, { unfinished: true }), matchPoints(0, 1, { unfinished: true })], [2, 2, 1]);
+  const level = { ...result('a', 'b', [[6, 4], [3, 6]]), unfinished: true, winnerTeamId: '' };
+  const ahead = { ...result('c', 'a', [[7, 5]]), unfinished: true, winnerTeamId: 'c' };
+  const t = byId(computeStandings([level, ahead], teams));
+  assert.deepEqual([t.a.points, t.b.points, t.c.points], [2 + 1, 2, 2]);
+  // Played, but neither won nor lost; completed sets and games still count.
+  assert.deepEqual([t.a.played, t.a.won, t.a.lost, t.a.form], [2, 0, 0, ['U', 'U']]);
+  assert.deepEqual([t.a.setsFor, t.a.setsAgainst, t.a.gamesFor, t.a.gamesAgainst], [1, 2, 6 + 3 + 5, 4 + 6 + 7]);
+  assert.deepEqual([t.c.setsFor, t.c.gamesFor, t.c.gamesAgainst], [1, 7, 5]);
+});

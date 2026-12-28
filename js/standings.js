@@ -1,5 +1,7 @@
 // League table from confirmed results. The championship tiebreak counts as a
 // set, and as a 1–0 game. Points: 2-0 win 5, 2-1 win 4, 1-2 loss 2, 0-2 loss 1.
+// Unfinished: one set all 2 each; one set up 2 to the team ahead, 1 behind.
+// Their completed sets and games count in the differences.
 // Ranked by points, then set difference, then game difference.
 import { matchPoints } from './scoring.js';
 
@@ -26,12 +28,17 @@ export function computeStandings(results, teams) {
       home.gamesFor += gh; home.gamesAgainst += ga;
       away.gamesFor += ga; away.gamesAgainst += gh;
     });
+    const unfinished = !!r.unfinished;
     for (const side of [home, away]) {
       side.played++;
-      const won = side.teamId === r.winnerTeamId;
-      side[won ? 'won' : 'lost']++;
-      side.form.push(won ? 'W' : 'L');
-      side.points += side === home ? matchPoints(homeSets, awaySets) : matchPoints(awaySets, homeSets);
+      // An unfinished match is played, but neither won nor lost.
+      if (unfinished) side.form.push('U');
+      else {
+        const won = side.teamId === r.winnerTeamId;
+        side[won ? 'won' : 'lost']++;
+        side.form.push(won ? 'W' : 'L');
+      }
+      side.points += side === home ? matchPoints(homeSets, awaySets, { unfinished }) : matchPoints(awaySets, homeSets, { unfinished });
     }
   }
 
