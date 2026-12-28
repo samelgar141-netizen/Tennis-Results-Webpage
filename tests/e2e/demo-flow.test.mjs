@@ -16,7 +16,7 @@ async function signIn(email) {
   await page.fill('#email', email);
   await page.click('form:not([hidden]) button[type=submit]');
   await page.waitForSelector('#code:visible');
-  const code = await page.evaluate((e) => JSON.parse(localStorage.getItem('tennis-demo-v4')).codes[e], email);
+  const code = await page.evaluate((e) => JSON.parse(localStorage.getItem('tennis-demo-v5')).codes[e], email);
   await page.fill('#code', code);
   await page.click('form:not([hidden]) button[type=submit]');
   await page.waitForSelector('.topbar');
@@ -65,6 +65,30 @@ test('a wrong code is rejected', async () => {
   assert.match(await page.textContent('.form-message'), /wrong or has expired/);
 });
 
+// Results grid: Team IDs on both axes, a blank diagonal, each cell from the row
+// team's point of view. Each match's points across the two mirrored cells add
+// up to 6 (5+1 or 4+2), or for an unfinished match 4 (one set all) or 3.
+async function checkGrid() {
+  const ids = await page.$$eval('.results-matrix thead th', (th) => th.slice(1).map((x) => x.textContent));
+  assert.deepEqual(ids, [...ids].sort());
+  assert.equal(await page.$$eval('.results-matrix .rm-self', (c) => c.length), ids.length);
+  const cells = await page.$$eval('.results-matrix tbody tr', (rows) => rows.map((tr) => [...tr.querySelectorAll('td')].map((td) =>
+    [...td.querySelectorAll('.rm-game')].map((g) => ({ pts: Number(g.querySelector('.rm-pts').textContent), unf: !!g.querySelector('.rm-unf') })))));
+  let games = 0;
+  for (let i = 0; i < ids.length; i++) for (let j = 0; j < ids.length; j++) {
+    if (i === j) continue;
+    const [a, b] = [cells[i][j], cells[j][i]];
+    assert.equal(a.length, b.length, `${ids[i]} v ${ids[j]} shown in both cells`);
+    a.forEach((g, k) => {
+      const expected = !g.unf ? 6 : g.pts === b[k].pts ? 4 : 3;
+      assert.equal(g.unf, b[k].unf);
+      assert.equal(g.pts + b[k].pts, expected, `points in ${ids[i]} v ${ids[j]}`);
+      games++;
+    });
+  }
+  assert.ok(games > 0);
+}
+
 test('results page shows the table and only confirmed matches', async () => {
   await signIn('captain@sutton.demo');
   await page.waitForSelector('.standings');
@@ -77,16 +101,7 @@ test('results page shows the table and only confirmed matches', async () => {
   const pts = await page.$$eval('.standings tbody .pts', (td) => td.map((x) => Number(x.textContent)));
   assert.deepEqual(pts, [...pts].sort((a, b) => b - a), 'ranked by points');
   assert.match(await page.textContent('.points-key'), /5 for a 2–0 win, 4 for a 2–1 win, 2 for a 1–2 loss, 1 for a 0–2 loss/);
-  // Results grid: Team IDs on both axes, a blank diagonal, each cell from the row team's point of view.
-  const ids = await page.$$eval('.results-matrix thead th', (th) => th.slice(1).map((x) => x.textContent));
-  assert.deepEqual(ids, [...ids].sort());
-  assert.equal(await page.$$eval('.results-matrix .rm-self', (c) => c.length), ids.length);
-  const cells = await page.$$eval('.results-matrix tbody tr', (rows) => rows.map((tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent)));
-  for (let i = 0; i < ids.length; i++) for (let j = 0; j < ids.length; j++) {
-    if (i === j || !/\d/.test(cells[i][j])) continue;
-    const [p1] = cells[i][j].match(/^\d/); const [p2] = cells[j][i].match(/^\d/);
-    assert.equal(Number(p1) + Number(p2), 6, `points in ${ids[i]} v ${ids[j]} add up to 6 (5+1 or 4+2)`);
-  }
+  await checkGrid();
   assert.equal(await page.$$eval('.match.status-pending', (m) => m.length), 0, 'pending hidden by default');
   await page.click('.switch');
   assert.ok(await page.$('.match.status-pending'), 'pending shown with the toggle');
@@ -94,6 +109,12 @@ test('results page shows the table and only confirmed matches', async () => {
   await page.selectOption('#division', 'Division 2');
   assert.equal((await page.textContent('.hero .lede')).trim(), 'Division 2', 'the hero shows the selected division');
   assert.equal(await page.$$eval('.standings tbody tr', (t) => t.length), 3);
+  // Division 2 has two unfinished matches: in the grid, the form guide and the match list.
+  await checkGrid();
+  assert.equal(await page.$$eval('.results-matrix .rm-unf', (c) => c.length), 4, 'two unfinished matches, each in two cells');
+  assert.ok(await page.$('.standings .form-U'));
+  assert.equal(await page.$$eval('.match .pill-unfinished', (p) => p.length), 2);
+  assert.equal(await page.textContent('.match.is-unfinished .pill-unfinished'), 'Unfinished · one set all');
   await shot('results');
 });
 
@@ -128,7 +149,7 @@ test('the winning captain logs a win and the loser is emailed', async () => {
   await page.click('.log-card button[type=submit]');
   await page.waitForSelector('.success');
   assert.match(await page.textContent('.success'), /emailed Hillview Racquets's captain/);
-  const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v4')).inbox);
+  const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v5')).inbox);
   assert.equal(inbox[0].to, 'captain@hillview.demo');
   assert.match(inbox[0].subject, /Please confirm: Sutton Tennis Club beat Hillview Racquets/);
 });
@@ -140,6 +161,30 @@ test('logging the same match twice is refused', async () => {
   await page.click('.log-card button[type=submit]');
   await page.waitForSelector('.toast-error.show');
   assert.match(await page.textContent('.toast'), /already been logged/);
+});
+
+test('an unfinished match: only completed sets, 2 points to the team a set up and 1 to the other', async () => {
+  await page.reload(); await page.waitForSelector('#opponent');
+  await page.selectOption('#opponent', 'parkside');
+  await page.check('#unfinished');
+  assert.match(await page.textContent('.log-card .hint'), /Enter only the sets that were completed/);
+  await typeScore([[4, 6]]);
+  assert.match(await page.textContent('.verdict'), /Parkside TC were a set up, so their captain logs it/);
+  assert.equal(await page.isDisabled('.log-card button[type=submit]'), true);
+  await typeScore([[6, 4], [6, 2]]);
+  assert.match(await page.textContent('.verdict'), /turn off 'Unfinished match'/);
+  await typeScore([[6, 4], [3, 6]]);
+  assert.equal(await page.isDisabled('input[data-set="2"][data-side="0"]'), true, 'no tiebreak in an unfinished match');
+  assert.match(await page.textContent('.verdict'), /Unfinished at one set all: 2 points each/);
+  await page.fill('input[data-set="1"][data-side="0"]', '');
+  await page.fill('input[data-set="1"][data-side="1"]', '');
+  assert.match(await page.textContent('.verdict'), /Unfinished with Sutton Tennis Club a set up: 2 points to Sutton Tennis Club, 1 to Parkside TC/);
+  await shot('log-unfinished');
+  await page.click('.log-card button[type=submit]');
+  await page.waitForSelector('.success');
+  const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v5')).inbox);
+  assert.equal(inbox[0].to, 'captain@parkside.demo');
+  assert.match(inbox[0].subject, /Please confirm: Sutton Tennis Club v Parkside TC \(unfinished\)/);
 });
 
 test('the winner sees it waiting; the loser confirms it and the league is told', async () => {
@@ -161,7 +206,7 @@ test('the winner sees it waiting; the loser confirms it and the league is told',
   await page.click('.match-actions button:has-text("Confirm result")');
   await page.waitForSelector('.toast-info.show');
   assert.equal(await page.$('.nav-link .badge-count'), null);
-  const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v4')).inbox);
+  const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v5')).inbox);
   assert.equal(inbox[0].to, 'captain@sutton.demo', 'only the player who logged it is emailed');
   assert.match(inbox[0].subject, /confirmed/);
   await page.click('.nav-link:has-text("Results")');
@@ -209,7 +254,7 @@ test('a league admin resolves a dispute by correcting the score', async () => {
   assert.match(await page.textContent('.empty-line'), /No disputes to resolve/);
   assert.equal(await page.$('.nav-link .badge-count'), null);
 
-  const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v4')).inbox);
+  const inbox = await page.evaluate(() => JSON.parse(localStorage.getItem('tennis-demo-v5')).inbox);
   const sent = inbox.filter((m) => /score corrected/.test(m.subject));
   assert.deepEqual(sent.map((m) => m.to), ['captain@hillview.demo'], 'the player who logged it (the seeded dispute has no recorded disputer)');
   await page.click('.nav-link:has-text("Results")');

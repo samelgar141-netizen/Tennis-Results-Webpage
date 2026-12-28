@@ -40,12 +40,12 @@ var TABS = {
   Members: ['Email', 'Name', 'Role', 'Team ID'],
   Results: ['Result ID', 'Season', 'Division', 'Match date', 'Home team', 'Away team', 'Winner',
             'Score (home first)', 'Status', 'Submitted by', 'Submitted at', 'Responded by',
-            'Responded at', 'Dispute reason', 'Resolved by', 'Resolved at', 'Resolution note'],
+            'Responded at', 'Dispute reason', 'Resolved by', 'Resolved at', 'Resolution note', 'Unfinished'],
   'Email log': ['Time', 'Kind', 'To', 'Subject', 'Result ID', 'Outcome']
 };
 var STATUSES = ['pending', 'confirmed', 'disputed', 'void'];
 // Columns added after the first release: setup() and resolveDispute add them to older sheets.
-var LATER_COLUMNS = { Results: ['Resolved by', 'Resolved at', 'Resolution note'] };
+var LATER_COLUMNS = { Results: ['Resolved by', 'Resolved at', 'Resolution note', 'Unfinished'] };
 var ROLES = ['captain', 'viewer', 'admin'];
 
 function UserError(message, code) {
@@ -302,8 +302,15 @@ function getResults_() {
     var sets = parseScore_(text_(r['Score (home first)']));
     var home = text_(r['Home team']), away = text_(r['Away team']);
     var winner = text_(r.Winner);
+    var unfinished = /^(yes|y|true|1)$/i.test(text_(r.Unfinished));
     // If the organiser corrects a score in the Sheet, the winner follows it.
-    try { if (sets) winner = scoreWinner(sets) === 'home' ? home : away; } catch (err) { /* keep the stored winner */ }
+    // An unfinished match at one set all has no winner.
+    try {
+      if (sets) {
+        var outcome = scoreOutcome_(sets, unfinished);
+        winner = outcome === 'home' ? home : outcome === 'away' ? away : '';
+      }
+    } catch (err) { /* keep the stored winner */ }
     return {
       _row: r._row,
       id: text_(r['Result ID']),
@@ -314,6 +321,7 @@ function getResults_() {
       awayTeamId: away,
       winnerTeamId: winner,
       sets: sets || [],
+      unfinished: unfinished,
       status: text_(r.Status).toLowerCase() || 'pending',
       submittedBy: normEmail_(r['Submitted by']),
       submittedAt: isoTime_(r['Submitted at']),
@@ -332,10 +340,15 @@ function publicResult_(r) {
   return {
     id: r.id, season: r.season, division: r.division, matchDate: r.matchDate,
     homeTeamId: r.homeTeamId, awayTeamId: r.awayTeamId, winnerTeamId: r.winnerTeamId,
-    sets: r.sets, status: r.status, submittedAt: r.submittedAt, respondedAt: r.respondedAt,
+    sets: r.sets, unfinished: r.unfinished, status: r.status, submittedAt: r.submittedAt, respondedAt: r.respondedAt,
     disputeReason: r.disputeReason
   };
 }
+
+// The team that logged a result (the winner; in an unfinished match the team a
+// set up, or the home team at one set all) and the team asked to confirm it.
+function loggerTeam_(r) { return r.winnerTeamId || r.homeTeamId; }
+function confirmerTeam_(r) { return loggerTeam_(r) === r.homeTeamId ? r.awayTeamId : r.homeTeamId; }
 
 // ---------------------------------------------------------------------------
 // What the website calls
@@ -379,6 +392,8 @@ function submitResult_(body, me) {
   // could also send 'away'; that's still accepted.)
   var venue = body.venue || 'home';
   if (venue !== 'home' && venue !== 'away') fail_('Please choose home or away.');
+  var unfinished = body.unfinished === true;
+  if (unfinished) venue = 'home';
 
   var teams = getTeams_();
   var byId = function (id) { return teams.filter(function (t) { return t.id === id; })[0]; };
@@ -400,16 +415,21 @@ function submitResult_(body, me) {
   try {
     sets = (body.sets || []).map(function (s) { return [s[0], s[1]]; });
   } catch (err) { fail_('Please enter scores for sets 1 and 2.'); }
-  var winner = scoreWinner(sets) === 'home' ? home : away;
-  if (winner !== mine.id) {
+  var outcome = scoreOutcome_(sets, unfinished);
+  var winner = outcome === 'home' ? home : outcome === 'away' ? away : '';
+  if (unfinished && winner && winner !== mine.id) {
+    fail_(opp.name + " were a set up, so their captain logs it, and you'll be asked to confirm it.");
+  }
+  if (!unfinished && winner !== mine.id) {
     fail_('That score is a win for ' + opp.name + ". The winning captain logs the result, and you'll be asked to confirm it.");
   }
+  if (unfinished) ensureColumns_('Results', LATER_COLUMNS.Results);
 
   var settings = getSettings_();
   var result = withLock_(function () {
     var all = getResults_();
     var dayAgo = new Date(Date.now() - 864e5).toISOString();
-    var recent = all.filter(function (r) { return r.winnerTeamId === mine.id && r.submittedAt && r.submittedAt > dayAgo; });
+    var recent = all.filter(function (r) { return loggerTeam_(r) === mine.id && r.submittedAt && r.submittedAt > dayAgo; });
     if (recent.length >= RESULTS_PER_DAY) {
       fail_('Your team has logged ' + RESULTS_PER_DAY + ' results in the last 24 hours. Please contact the league if you need to log more.');
     }
@@ -422,23 +442,23 @@ function submitResult_(body, me) {
 
     var r = {
       id: Utilities.getUuid(), season: settings.currentSeason, division: mine.division, matchDate: matchDate,
-      homeTeamId: home, awayTeamId: away, winnerTeamId: winner, sets: sets, status: 'pending',
+      homeTeamId: home, awayTeamId: away, winnerTeamId: winner, sets: sets, unfinished: unfinished, status: 'pending',
       submittedBy: me.email, submittedAt: new Date().toISOString(), respondedBy: '', respondedAt: '', disputeReason: ''
     };
     appendRow_('Results', {
       'Result ID': r.id, 'Season': r.season, 'Division': r.division, 'Match date': r.matchDate,
       'Home team': r.homeTeamId, 'Away team': r.awayTeamId, 'Winner': r.winnerTeamId,
       'Score (home first)': scoreText_(r.sets), 'Status': r.status, 'Submitted by': r.submittedBy,
-      'Submitted at': r.submittedAt
+      'Submitted at': r.submittedAt, 'Unfinished': r.unfinished ? 'yes' : ''
     });
     return r;
   });
 
   var captains = getMembers_().filter(function (m) { return m.teamId === opp.id && (m.role === 'captain' || m.role === 'admin'); });
   sendEmail_('confirm_request', captains.map(function (m) { return m.email; }),
-    'Please confirm: ' + mine.name + ' beat ' + opp.name,
+    'Please confirm: ' + mine.name + (unfinished ? ' v ' + opp.name + ' (unfinished)' : ' beat ' + opp.name),
     resultEmail_(settings, teams, result, 'Please confirm this result',
-      mine.name + ' have logged a win against your team. Please sign in to the league site to confirm it, or dispute it if something is wrong.',
+      mine.name + ' have logged ' + (unfinished ? 'an unfinished match' : 'a win') + ' against your team. Please sign in to the league site to confirm it, or dispute it if something is wrong.',
       'The result is not added to the league table until you confirm it.'),
     result.id);
   return result.id;
@@ -453,9 +473,9 @@ function respond_(body, me) {
   var result = withLock_(function () {
     var r = getResults_().filter(function (x) { return x.id === text_(body.resultId); })[0];
     if (!r) fail_('Result not found.');
-    var loser = r.winnerTeamId === r.homeTeamId ? r.awayTeamId : r.homeTeamId;
+    var loser = confirmerTeam_(r);
     if (me.teamId !== loser || (me.role !== 'captain' && me.role !== 'admin')) {
-      fail_("Only the losing team's captain can confirm this result.");
+      fail_("Only the other team's captain can confirm this result.");
     }
     if (r.status !== 'pending') fail_('This result has already been ' + r.status + '.');
     r.status = decision === 'confirm' ? 'confirmed' : 'disputed';
@@ -473,7 +493,7 @@ function respond_(body, me) {
   var settings = getSettings_();
   var teams = getTeams_();
   var name = function (id) { var t = teams.filter(function (x) { return x.id === id; })[0]; return t ? t.name : id; };
-  var winnerName = name(result.winnerTeamId), loserName = name(result.loser);
+  var winnerName = name(loggerTeam_(result)), loserName = name(result.loser);
   var confirmed = result.status === 'confirmed';
 
   // Only the player who logged the result is told; the league gets a daily summary instead.
@@ -514,7 +534,6 @@ function resolveDispute_(body, me) {
   if (decision === 'correct') {
     try { corrected = (body.sets || []).map(function (x) { return [x[0], x[1]]; }); }
     catch (err) { fail_('Please enter scores for sets 1 and 2.'); }
-    scoreWinner(corrected); // throws a readable error if the score isn't valid
   }
   ensureColumns_('Results', LATER_COLUMNS.Results);
 
@@ -532,8 +551,9 @@ function resolveDispute_(body, me) {
     } else {
       r.status = 'confirmed';
       if (corrected) {
+        var outcome = scoreOutcome_(corrected, r.unfinished); // throws a readable error if the score isn't valid
         r.sets = corrected;
-        r.winnerTeamId = scoreWinner(corrected) === 'home' ? r.homeTeamId : r.awayTeamId;
+        r.winnerTeamId = outcome === 'home' ? r.homeTeamId : outcome === 'away' ? r.awayTeamId : '';
         changes['Score (home first)'] = scoreText_(corrected);
         changes['Winner'] = r.winnerTeamId;
       }
@@ -553,12 +573,12 @@ function resolveDispute_(body, me) {
     heading = 'Disputed result voided';
     intro = 'The league has voided this disputed result. It does not count, and the winning captain can log the match again.';
   } else if (decision === 'correct') {
-    subject = 'Dispute resolved: ' + name(result.winnerTeamId) + ' won (score corrected)';
+    subject = 'Dispute resolved: ' + headline_(result, name) + ' (score corrected)';
     heading = 'Dispute resolved: score corrected';
     intro = 'The league has corrected the score (originally logged as ' + scoreText_(result.previousSets) +
       ') and confirmed the result. It now counts in the league table.';
   } else {
-    subject = 'Dispute resolved: ' + name(result.winnerTeamId) + ' beat ' + name(result.winnerTeamId === result.homeTeamId ? result.awayTeamId : result.homeTeamId);
+    subject = 'Dispute resolved: ' + headline_(result, name);
     heading = 'Dispute resolved: result confirmed';
     intro = 'The league has confirmed this result as it was logged. It now counts in the league table.';
   }
@@ -669,6 +689,38 @@ function scoreWinner(sets) {
   return h > a ? 'home' : 'away';
 }
 
+// Finished or unfinished: 'home' | 'away' | 'level' (one set all, unfinished).
+// An unfinished match has only its completed sets: one, or one set all, and no tiebreak.
+function scoreOutcome_(sets, unfinished) {
+  if (!unfinished) return scoreWinner(sets);
+  if (!Array.isArray(sets) || sets.length < 1) fail_('Enter the sets that were completed (at least set 1).');
+  if (sets.length > 2) fail_('An unfinished match has no championship tiebreak: enter only the completed sets.');
+  sets.forEach(function (s, i) {
+    if (!Array.isArray(s) || s.length !== 2 || !s.every(function (n) { return typeof n === 'number' && n % 1 === 0 && n >= 0 && n <= 99; })) {
+      fail_('Scores must be whole numbers.');
+    }
+    if (!isValidSet_(s[0], s[1])) {
+      fail_('Set ' + (i + 1) + ' score ' + s[0] + '-' + s[1] + " isn't a completed set (e.g. 6-4, 7-5 or 7-6). Leave out a set that wasn't finished.");
+    }
+  });
+  var homeSets = sets.filter(function (s) { return s[0] > s[1]; }).length;
+  if (sets.length === 2 && homeSets !== 1) fail_("Both sets were completed, so the match is finished: turn off 'Unfinished match'.");
+  if (sets.length === 2) return 'level';
+  return homeSets === 1 ? 'home' : 'away';
+}
+
+// "Oakfield beat Sutton" or "Sutton v Oakfield (unfinished)", for subjects.
+function headline_(r, name) {
+  if (r.unfinished || !r.winnerTeamId) return name(r.homeTeamId) + ' v ' + name(r.awayTeamId) + ' (unfinished)';
+  return name(r.winnerTeamId) + ' beat ' + name(r.winnerTeamId === r.homeTeamId ? r.awayTeamId : r.homeTeamId);
+}
+
+// "Winner: X" or what an unfinished match stood at.
+function outcomeText_(r, name) {
+  if (!r.unfinished) return name(r.winnerTeamId);
+  return r.winnerTeamId ? 'Unfinished, ' + name(r.winnerTeamId) + ' a set up' : 'Unfinished at one set all';
+}
+
 // [[6,4],[3,6],[1,0]] <-> "6-4, 3-6, 1-0"
 function scoreText_(sets) {
   return sets.map(function (s) { return s[0] + '-' + s[1]; }).join(', ');
@@ -724,7 +776,7 @@ function resultEmail_(settings, teams, r, heading, intro, footer) {
     row('Home', esc_(name(r.homeTeamId))) +
     row('Away', esc_(name(r.awayTeamId))) +
     row('Score', esc_(scoreText_(r.sets)) + ' <span style="font-weight:normal;color:#5d6b63">(home first)</span>', true) +
-    row('Winner', esc_(name(r.winnerTeamId)), true) +
+    row(r.unfinished ? 'Result' : 'Winner', esc_(outcomeText_(r, name)), true) +
     (r.disputeReason ? row('Reason', esc_(r.disputeReason)) : '') +
     '</table>', footer);
 }
@@ -975,7 +1027,7 @@ function sendDailySummary() {
   var line = function (r, extra) {
     return '<li style="margin:0 0 8px"><strong>' + esc_(name(r.homeTeamId)) + ' v ' + esc_(name(r.awayTeamId)) + '</strong>' +
       (r.division ? ' <span style="color:#5d6b63">(' + esc_(r.division) + ')</span>' : '') + '<br>' +
-      esc_(scoreText_(r.sets)) + ' <span style="color:#5d6b63">home first</span> · winner ' + esc_(name(r.winnerTeamId)) +
+      esc_(scoreText_(r.sets)) + ' <span style="color:#5d6b63">home first</span> · ' + (r.unfinished ? '' : 'winner ') + esc_(outcomeText_(r, name)) +
       (extra ? '<br><span style="color:#5d6b63">' + esc_(extra) + '</span>' : '') + '</li>';
   };
   var section = function (title, items, render) {

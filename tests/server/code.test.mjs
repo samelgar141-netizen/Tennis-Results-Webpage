@@ -137,7 +137,7 @@ describe('reading the league', () => {
     const viewer = signIn(gas, 'viewer@example.com');
     const [r] = ok(gas.call('listResults', { token: viewer, season: '2026' }));
     assert.deepEqual(Object.keys(r).sort(), ['awayTeamId', 'disputeReason', 'division', 'homeTeamId', 'id', 'matchDate',
-      'respondedAt', 'season', 'sets', 'status', 'submittedAt', 'winnerTeamId']);
+      'respondedAt', 'season', 'sets', 'status', 'submittedAt', 'unfinished', 'winnerTeamId']);
     assert.equal(JSON.stringify(r).includes('@'), false);
     assert.equal(r.id, id);
     assert.deepEqual(r.sets, [[6, 3], [6, 4]]);
@@ -264,10 +264,10 @@ describe('confirming a result', () => {
     assert.match(gas.sent[0].htmlBody, /It was &lt;b&gt;6-2&lt;\/b&gt; in the 2nd/);
   });
 
-  test('only the losing team can respond', () => {
+  test('only the other team can respond', () => {
     for (const email of ['captain.sutton@example.com', 'captain.hillview@example.com', 'viewer@example.com']) {
       clock += 61e3; // past the one-code-a-minute limit
-      err(gas.call('respond', { token: signIn(gas, email), resultId: id, decision: 'confirm' }), /Only the losing team's captain/);
+      err(gas.call('respond', { token: signIn(gas, email), resultId: id, decision: 'confirm' }), /Only the other team's captain/);
     }
     err(gas.call('respond', { token: oak, resultId: 'nope', decision: 'confirm' }), /not found/);
     err(gas.call('respond', { token: oak, resultId: id, decision: 'approve' }), /confirm or dispute/);
@@ -319,6 +319,82 @@ test('server and website agree on every score', () => {
     checked++;
   }
   assert.ok(checked > 90000);
+  // Unfinished matches: completed sets only.
+  for (const s1 of sets) for (const s2 of [null, ...sets]) for (const third of [null, [1, 0]]) {
+    const score = [s1, s2, third].filter(Boolean);
+    const web = outcome(() => validateScore(score, { unfinished: true }).winner ?? 'level');
+    const server = outcome(() => gas.context.scoreOutcome_(score, true));
+    assert.equal(server, web, 'unfinished ' + JSON.stringify(score));
+  }
+  assert.equal(outcome(() => gas.context.scoreOutcome_([], true)), outcome(() => validateScore([], { unfinished: true })));
+});
+
+describe('unfinished matches', () => {
+  let sutton, oak;
+  const unfinished = (token, sets, extra = {}) => win(token, { sets, unfinished: true, ...extra });
+  beforeEach(() => {
+    sutton = signIn(gas, 'captain.sutton@example.com');
+    clock += 61e3;
+    oak = signIn(gas, 'captain.oakfield@example.com');
+    gas.sent.length = 0;
+  });
+
+  test('one set up: the team ahead logs it, the other team confirms', () => {
+    err(unfinished(oak, [[4, 6]], { opponentId: 'sutton' }), /Sutton Tennis Club were a set up, so their captain logs it/);
+    const id = ok(unfinished(sutton, [[6, 4]]));
+    const [row] = gas.sheet('Results').objects();
+    assert.equal(row.Unfinished, 'yes');
+    assert.equal(row.Winner, 'sutton');
+    assert.equal(row['Score (home first)'], '6-4');
+    assert.equal(gas.sent[0].subject, 'Please confirm: Sutton Tennis Club v Oakfield LTC (unfinished)');
+    assert.match(gas.sent[0].htmlBody, /Unfinished, Sutton Tennis Club a set up/);
+    assert.equal(ok(gas.call('respond', { token: oak, resultId: id, decision: 'confirm' })), 'confirmed');
+    const listed = ok(gas.call('listResults', { token: oak, season: '2026' })).find((x) => x.id === id);
+    assert.equal(listed.unfinished, true);
+    assert.equal(listed.winnerTeamId, 'sutton');
+  });
+
+  test('one set all: no winner, logged as the home team, confirmed by the other team', () => {
+    const id = ok(unfinished(sutton, [[6, 4], [3, 6]], { venue: 'away' }));
+    const [row] = gas.sheet('Results').objects();
+    assert.equal(row.Winner, '');
+    assert.equal(row['Home team'], 'sutton', 'the team logging it is always home');
+    assert.match(gas.sent[0].htmlBody, /Unfinished at one set all/);
+    assert.deepEqual(gas.sent[0].to.split(','), ['captain.oakfield@example.com', 'vice.oakfield@example.com'], 'the other team, not the logger');
+    err(gas.call('respond', { token: sutton, resultId: id, decision: 'confirm' }), /Only the other team's captain/);
+    assert.equal(ok(gas.call('respond', { token: oak, resultId: id, decision: 'confirm' })), 'confirmed');
+    assert.equal(gas.sent.at(-1).to, 'captain.sutton@example.com');
+  });
+
+  test('only completed sets, and never a finished score', () => {
+    err(unfinished(sutton, []), /at least set 1/);
+    err(unfinished(sutton, [[5, 3]]), /isn't a completed set/);
+    err(unfinished(sutton, [[6, 4], [6, 2]]), /turn off 'Unfinished match'/);
+    err(unfinished(sutton, [[6, 4], [3, 6], [1, 0]]), /no championship tiebreak/);
+    err(win(sutton, { sets: [[6, 4]] }), /sets 1 and 2/, 'a finished match still needs two sets');
+  });
+
+  test('an older sheet gets the Unfinished column when first needed', () => {
+    const results = gas.sheet('Results');
+    results.rows.forEach((r) => r.pop());
+    assert.ok(!results.rows[0].includes('Unfinished'));
+    ok(unfinished(sutton, [[6, 4]]));
+    assert.equal(results.rows[0].at(-1), 'Unfinished');
+    assert.equal(results.objects()[0].Unfinished, 'yes');
+  });
+
+  test('a disputed unfinished result is corrected as unfinished', () => {
+    gas.sheet('Members').appendRow(['secretary@example.com', 'Sue Secretary', 'admin', '']);
+    const id = ok(unfinished(sutton, [[6, 4]]));
+    ok(gas.call('respond', { token: oak, resultId: id, decision: 'dispute', reason: 'We were a set all' }));
+    clock += 61e3;
+    const admin = signIn(gas, 'secretary@example.com');
+    err(gas.call('resolveDispute', { token: admin, resultId: id, decision: 'correct', sets: [[6, 4], [3, 6], [1, 0]] }), /no championship tiebreak/);
+    ok(gas.call('resolveDispute', { token: admin, resultId: id, decision: 'correct', sets: [[6, 4], [3, 6]] }));
+    const listed = ok(gas.call('listResults', { token: admin, season: '2026' })).find((x) => x.id === id);
+    assert.deepEqual([listed.status, listed.winnerTeamId, listed.unfinished], ['confirmed', '', true]);
+    assert.match(gas.sent.at(-1).subject, /Sutton Tennis Club v Oakfield LTC \(unfinished\) \(score corrected\)/);
+  });
 });
 
 test('results logged with a points tiebreak (e.g. 10-8) are read as 1-0', () => {
@@ -439,7 +515,7 @@ describe('resolving disputes', () => {
     const listed = table(admin).find((x) => x.id === id);
     assert.equal(listed.winnerTeamId, 'oakfield');
     assert.deepEqual(listed.sets, [[6, 3], [4, 6], [0, 1]]);
-    assert.match(gas.sent[0].subject, /Oakfield LTC won \(score corrected\)/);
+    assert.match(gas.sent[0].subject, /Oakfield LTC beat Sutton Tennis Club \(score corrected\)/);
     assert.match(gas.sent[0].htmlBody, /originally logged as 6-3, 6-4/);
   });
 
@@ -457,10 +533,10 @@ describe('resolving disputes', () => {
   test('a sheet made before this feature gets the new columns added', () => {
     const results = gas.sheet('Results');
     const width = results.rows[0].length;
-    results.rows.forEach((r) => r.splice(width - 3, 3)); // remove Resolved by / at / note
+    results.rows.forEach((r) => r.splice(width - 4, 4)); // remove Resolved by / at / note, Unfinished
     const { id, admin } = disputed();
     ok(gas.call('resolveDispute', { token: admin, resultId: id, decision: 'confirm', note: '=1+1' }));
-    assert.deepEqual(results.rows[0].slice(-3), ['Resolved by', 'Resolved at', 'Resolution note']);
+    assert.deepEqual(results.rows[0].slice(-4), ['Resolved by', 'Resolved at', 'Resolution note', 'Unfinished']);
     assert.equal(row(id)['Resolution note'], '=1+1', 'stored as text, not a formula');
     gas.context.setup(); // and setup() no longer refuses it
   });

@@ -1,13 +1,14 @@
-# Tennis League Results
+# Sutton Coldfield Padel Box League
 
-A members-only website for a tennis league. It's hosted free on GitHub Pages, and a Google Sheet is the database. You don't need any accounts beyond the Google account you already have.
+A members-only results website for the league. It's hosted free on GitHub Pages, and a Google Sheet is the database. You don't need any accounts beyond the Google account you already have.
 
 - **Sign in:** only emails on the league's members list can sign in. Each person gets a one-time code by email, so there are no passwords.
 - **Log a win:** the **winning captain** enters the score, with their team recorded as the home team: two sets, plus a championship tiebreak at one set all, entered as 1-0 to the team that won it.
+- **Unfinished matches:** turn on **Unfinished match** and enter only the completed sets (no tiebreak). One set all: either team can log it. One set up: the team ahead logs it. The other team confirms it as usual. In the Sheet these rows have `yes` in the **Unfinished** column.
 - **Confirm:** the **losing captain** is emailed and confirms the result, or disputes it with a reason. The player who logged it is emailed either way, and the league gets a **daily summary**.
 - **Resolve disputes:** a **league admin** opens the **Disputes** page and confirms the result as logged, corrects the score, or voids it. The player who logged it and the player who disputed it are emailed the outcome.
 - **Results:** confirmed results go straight into each division's league table, a **results grid** (every team against every other, by Team ID, showing each team's points and score) and a list of matches.
-- **Points:** 5 for a 2-0 win, 4 for a 2-1 win, 2 for a 1-2 loss, 1 for a 0-2 loss. Teams level on points are split by set difference, then game difference. The championship tiebreak counts as one set and one game.
+- **Points:** 5 for a 2-0 win, 4 for a 2-1 win, 2 for a 1-2 loss, 1 for a 0-2 loss. Teams level on points are split by set difference, then game difference. The championship tiebreak counts as one set and one game. Unfinished: 2 points each at one set all; 2 to the team a set up and 1 to the other. An unfinished match counts as played (form `U`), not as a win or loss, and its completed sets and games count in the differences.
 
 To try it without setting anything up, open the site while `js/config.js` is empty. It runs in **demo mode** with sample teams and results.
 

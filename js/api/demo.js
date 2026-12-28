@@ -3,7 +3,7 @@
 // rules in apps-script/Code.gs so the site can be tried without a server.
 import { validateScore } from '../scoring.js';
 
-const KEY = 'tennis-demo-v4'; // bump when the sample data changes
+const KEY = 'tennis-demo-v5'; // bump when the sample data changes
 const SESSION_KEY = 'tennis-demo-session';
 const year = String(new Date().getFullYear());
 const daysAgo = (n) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
@@ -22,11 +22,13 @@ function seed() {
   ];
   let n = 0;
   const r = (days, home, away, sets, status = 'confirmed', extra = {}) => {
-    const { winner } = validateScore(sets);
+    const unfinished = !!extra.unfinished;
+    const { winner } = validateScore(sets, { unfinished });
+    const winnerId = winner === 'home' ? home : winner === 'away' ? away : '';
     return {
       id: `seed-${++n}`, season: year, division: teams.find((t) => t.id === home).division, matchDate: daysAgo(days),
-      homeTeamId: home, awayTeamId: away, winnerTeamId: winner === 'home' ? home : away, sets, status,
-      submittedBy: `captain@${winner === 'home' ? home : away}.demo`, submittedAt: new Date(Date.now() - days * 864e5).toISOString(),
+      homeTeamId: home, awayTeamId: away, winnerTeamId: winnerId, sets, status, unfinished,
+      submittedBy: `captain@${winnerId || home}.demo`, submittedAt: new Date(Date.now() - days * 864e5).toISOString(),
       respondedAt: status === 'pending' ? null : new Date(Date.now() - (days - 1) * 864e5).toISOString(), disputeReason: null, ...extra
     };
   };
@@ -44,7 +46,9 @@ function seed() {
     r(35, 'riverside', 'elmwood', [[6, 2], [6, 4]]),
     r(28, 'kingsway', 'riverside', [[6, 7], [6, 3], [1, 0]]),
     r(21, 'elmwood', 'kingsway', [[6, 0], [6, 3]]),
-    r(14, 'riverside', 'kingsway', [[4, 6], [6, 4], [1, 0]])
+    r(14, 'riverside', 'kingsway', [[4, 6], [6, 4], [1, 0]]),
+    r(7, 'kingsway', 'elmwood', [[6, 4]], 'confirmed', { unfinished: true }),
+    r(3, 'elmwood', 'riverside', [[6, 4], [3, 6]], 'confirmed', { unfinished: true })
   ];
   return { teams, members, results, codes: {}, inbox: [] };
 }
@@ -117,7 +121,7 @@ export function createDemoApi() {
       const db = load();
       if (!me(db)) fail('You are not on the league members list.');
       const seasons = [...new Set([year, ...db.results.map((r) => r.season)])].sort().reverse();
-      return { name: 'Demo Tennis League', currentSeason: year, seasons };
+      return { name: 'Demo Padel Box League', currentSeason: year, seasons };
     },
     async listTeams() { await wait(); const db = load(); return me(db) ? db.teams : []; },
     async listResults(season) {
@@ -128,7 +132,7 @@ export function createDemoApi() {
         .sort((a, b) => b.matchDate.localeCompare(a.matchDate) || b.submittedAt.localeCompare(a.submittedAt)).map(strip);
     },
 
-    async submitResult({ opponentId, venue = 'home', matchDate, sets }) {
+    async submitResult({ opponentId, venue = 'home', matchDate, sets, unfinished = false }) {
       await wait();
       const db = load(); const m = me(db);
       if (!m) fail('You are not on the league members list.');
@@ -142,22 +146,24 @@ export function createDemoApi() {
         fail('Please enter the date the match was played.');
       }
       const [home, away] = venue === 'home' ? [mine.id, opp.id] : [opp.id, mine.id];
-      const { winner } = validateScore(sets);
-      const winnerId = winner === 'home' ? home : away;
-      if (winnerId !== mine.id) fail(`That score is a win for ${opp.name}. The winning captain logs the result, and you'll be asked to confirm it.`);
+      const { winner } = validateScore(sets, { unfinished });
+      const winnerId = winner === 'home' ? home : winner === 'away' ? away : '';
+      if (unfinished && winnerId && winnerId !== mine.id) fail(`${opp.name} were a set up, so their captain logs it, and you'll be asked to confirm it.`);
+      if (unfinished && !winnerId && home !== mine.id) fail('Please log the match as the home team.');
+      if (!unfinished && winnerId !== mine.id) fail(`That score is a win for ${opp.name}. The winning captain logs the result, and you'll be asked to confirm it.`);
       const pair = [home, away].sort().join();
       if (db.results.some((r) => r.season === year && r.matchDate === matchDate && [r.homeTeamId, r.awayTeamId].sort().join() === pair && ['pending', 'confirmed'].includes(r.status))) {
         fail(`A result for ${team(db, home).name} v ${team(db, away).name} on that date has already been logged.`);
       }
       const result = {
         id: `r-${Date.now()}`, season: year, division: mine.division, matchDate, homeTeamId: home, awayTeamId: away,
-        winnerTeamId: winnerId, sets, status: 'pending', submittedBy: m.email, submittedAt: new Date().toISOString(),
+        winnerTeamId: winnerId, sets, unfinished: !!unfinished, status: 'pending', submittedBy: m.email, submittedAt: new Date().toISOString(),
         respondedAt: null, disputeReason: null
       };
       db.results.push(result);
       db.members.filter((x) => x.teamId === opp.id).forEach((x) => mail(db, x.email,
-        `Please confirm: ${mine.name} beat ${opp.name}`,
-        `${mine.name} have logged a win against your team. Sign in to confirm it, or dispute it if something is wrong.`));
+        unfinished ? `Please confirm: ${mine.name} v ${opp.name} (unfinished)` : `Please confirm: ${mine.name} beat ${opp.name}`,
+        `${mine.name} have logged ${unfinished ? 'an unfinished match' : 'a win'} against your team. Sign in to confirm it, or dispute it if something is wrong.`));
       save(db);
       return result.id;
     },
@@ -169,14 +175,15 @@ export function createDemoApi() {
       if (!['confirm', 'dispute'].includes(decision)) fail('Please choose confirm or dispute.');
       if (decision === 'dispute' && !String(reason || '').trim()) fail('Please say what is wrong with the result.');
       const r = db.results.find((x) => x.id === resultId) || fail('Result not found.');
-      const loser = r.winnerTeamId === r.homeTeamId ? r.awayTeamId : r.homeTeamId;
-      if (m.teamId !== loser) fail("Only the losing team's captain can confirm this result.");
+      const logger = r.winnerTeamId || r.homeTeamId;
+      const loser = logger === r.homeTeamId ? r.awayTeamId : r.homeTeamId;
+      if (m.teamId !== loser) fail("Only the other team's captain can confirm this result.");
       if (r.status !== 'pending') fail(`This result has already been ${r.status}.`);
       r.status = decision === 'confirm' ? 'confirmed' : 'disputed';
       r.respondedAt = new Date().toISOString();
       r.respondedBy = m.email;
       r.disputeReason = decision === 'dispute' ? String(reason).trim().slice(0, 1000) : null;
-      const subject = `Result ${r.status}: ${team(db, r.winnerTeamId).name} beat ${team(db, loser).name}`;
+      const subject = `Result ${r.status}: ${team(db, logger).name} v ${team(db, loser).name}`;
       // Only the player who logged it is emailed; the league gets a daily summary (not simulated in the demo).
       mail(db, r.submittedBy, subject, `${team(db, loser).name} ${r.status} your result.${r.disputeReason ? ` Reason: ${r.disputeReason}` : ''}`);
       if (r.status === 'disputed') {
@@ -197,16 +204,16 @@ export function createDemoApi() {
       if (r.status !== 'disputed') fail(`This result is no longer disputed (it is ${r.status}).`);
       if (m.teamId && [r.homeTeamId, r.awayTeamId].includes(m.teamId)) fail("You can't resolve a dispute involving your own team. Ask another league admin.");
       if (decision === 'correct') {
-        const { winner } = validateScore(sets);
+        const { winner } = validateScore(sets, { unfinished: !!r.unfinished });
         r.sets = sets;
-        r.winnerTeamId = winner === 'home' ? r.homeTeamId : r.awayTeamId;
+        r.winnerTeamId = winner === 'home' ? r.homeTeamId : winner === 'away' ? r.awayTeamId : '';
       }
       r.status = decision === 'void' ? 'void' : 'confirmed';
       r.resolvedBy = m.email;
       r.resolutionNote = String(note || '').trim().slice(0, 1000) || null;
       const subject = r.status === 'void'
         ? `Result voided: ${team(db, r.homeTeamId).name} v ${team(db, r.awayTeamId).name}`
-        : `Dispute resolved: ${team(db, r.winnerTeamId).name} won${decision === 'correct' ? ' (score corrected)' : ''}`;
+        : `Dispute resolved: ${team(db, r.homeTeamId).name} v ${team(db, r.awayTeamId).name}${decision === 'correct' ? ' (score corrected)' : ''}`;
       const body = `${r.status === 'void' ? 'The league voided this result.' : 'The league confirmed this result.'}${r.resolutionNote ? ` Note: ${r.resolutionNote}` : ''}`;
       [...new Set([r.submittedBy, r.respondedBy].filter(Boolean))].forEach((e) => mail(db, e, subject, body));
       save(db);
