@@ -62,6 +62,9 @@ async function refreshResults() {
   state.results = await api.listResults(state.season);
 }
 
+// Divisions are stored in the Sheet as e.g. "Division 1" and shown as "League 1".
+const leagueLabel = (d) => String(d || '').replace(/\bdivision\b/gi, (m) => (m[0] === 'D' ? 'League' : 'league'));
+
 function divisions() {
   return [...new Set(state.teams.map((t) => t.division))].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
 }
@@ -162,7 +165,7 @@ function renderSignIn() {
         h('h1', {}, 'Every result, ', h('span', { class: 'accent' }, 'confirmed'), '.'),
         h('p', {}, 'Winning captains log the score, losing captains confirm it, and the league table updates itself.'),
         h('ul', { class: 'hero-points' },
-          h('li', {}, icon('trophy'), 'Live league tables for every division'),
+          h('li', {}, icon('trophy'), 'Live tables for every league'),
           h('li', {}, icon('checkCircle'), 'Both captains agree every score'),
           h('li', {}, icon('lock'), 'Private to league members')))),
     h('section', { class: 'signin-panel' },
@@ -315,11 +318,11 @@ function renderResults(main) {
     pageHero({
       eyebrow: `Season ${state.season}`,
       title: 'League Results',
-      lede: state.division || '',
+      lede: leagueLabel(state.division),
       actions: [divs.length > 1 ? h('select', {
-        id: 'division', 'aria-label': 'Division', class: 'select',
+        id: 'division', 'aria-label': 'League', class: 'select',
         onchange: (ev) => { state.division = ev.target.value; route(); }
-      }, divs.map((d) => h('option', { value: d, selected: d === state.division }, d))) : null,
+      }, divs.map((d) => h('option', { value: d, selected: d === state.division }, leagueLabel(d)))) : null,
       seasonSelect, isCaptain() ? h('a', { href: '#/log', class: 'btn btn-primary' }, icon('plus'), 'Log a win') : null]
     }),
     needsMyConfirmation().length ? h('a', { href: '#/confirm', class: 'callout callout-warn' }, icon('inbox'),
@@ -329,7 +332,7 @@ function renderResults(main) {
     h('div', { class: 'results-grid' },
       h('div', { class: 'results-main' },
       h('section', { class: 'card', 'aria-labelledby': 'table-title' },
-        h('div', { class: 'card-head' }, h('h2', { id: 'table-title' }, state.division ? `${state.division} table` : 'League table')),
+        h('div', { class: 'card-head' }, h('h2', { id: 'table-title' }, state.division ? `${leagueLabel(state.division)} table` : 'League table')),
         standingsTable(standings),
         h('p', { class: 'points-key' }, h('strong', {}, 'Points: '),
           `${POINTS.won20} for a 2–0 win, ${POINTS.won21} for a 2–1 win, ${POINTS.lost21} for a 1–2 loss, ${POINTS.lost20} for a 0–2 loss. `,
@@ -578,7 +581,7 @@ function renderLog(main) {
         await api.submitResult({ opponentId: form.opponentId, venue: 'home', matchDate: form.date, sets: readSets().sets, unfinished: form.unfinished });
         await refreshResults();
         const oppName = teamName(form.opponentId);
-        setPage(main, pageHero({ eyebrow: `${p.teamName} · ${p.division}`, title: 'Result logged' }), h('section', { class: 'card success' },
+        setPage(main, pageHero({ eyebrow: `${p.teamName} · ${leagueLabel(p.division)}`, title: 'Result logged' }), h('section', { class: 'card success' },
           h('span', { class: 'success-icon' }, icon('checkCircle')),
           h('h2', {}, 'Sent for confirmation'),
           h('p', {}, `We've emailed ${oppName}'s captain. The result goes into the table as soon as they confirm it.`),
@@ -591,7 +594,7 @@ function renderLog(main) {
 
   setPage(main,
     pageHero({
-      eyebrow: `${p.teamName} · ${p.division}`,
+      eyebrow: `${p.teamName} · ${leagueLabel(p.division)}`,
       title: 'Log a win',
       lede: "The winning captain logs the score. The losing captain is emailed to confirm it before it counts. Match not finished? Turn on 'Unfinished match'."
     }),

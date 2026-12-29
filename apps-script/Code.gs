@@ -402,7 +402,7 @@ function submitResult_(body, me) {
   var opp = byId(text_(body.opponentId));
   if (!opp || !opp.active) fail_('Please choose a valid opponent.');
   if (opp.id === mine.id) fail_("You can't play against your own team.");
-  if (opp.division !== mine.division) fail_(opp.name + ' is in a different division.');
+  if (opp.division !== mine.division) fail_(opp.name + ' is in a different league.');
 
   var matchDate = text_(body.matchDate);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(matchDate) || matchDate > dayOffset_(1) || matchDate < dayOffset_(-366)) {
@@ -587,6 +587,11 @@ function resolveDispute_(body, me) {
   sendEmail_('dispute_' + (result.status === 'void' ? 'void' : decision), [result.submittedBy, result.respondedBy], subject,
     resultEmail_(settings, teams, result, heading, intro, 'Resolved by a league admin.'), result.id);
   return result.status;
+}
+
+// Divisions are stored as e.g. "Division 1" and shown as "League 1".
+function leagueLabel_(d) {
+  return String(d || '').replace(/\bdivision\b/gi, function (m) { return m.charAt(0) === 'D' ? 'League' : 'league'; });
 }
 
 function dayOffset_(days) {
@@ -1026,7 +1031,7 @@ function sendDailySummary() {
 
   var line = function (r, extra) {
     return '<li style="margin:0 0 8px"><strong>' + esc_(name(r.homeTeamId)) + ' v ' + esc_(name(r.awayTeamId)) + '</strong>' +
-      (r.division ? ' <span style="color:#5d6b63">(' + esc_(r.division) + ')</span>' : '') + '<br>' +
+      (r.division ? ' <span style="color:#5d6b63">(' + esc_(leagueLabel_(r.division)) + ')</span>' : '') + '<br>' +
       esc_(scoreText_(r.sets)) + ' <span style="color:#5d6b63">home first</span> · ' + (r.unfinished ? '' : 'winner ') + esc_(outcomeText_(r, name)) +
       (extra ? '<br><span style="color:#5d6b63">' + esc_(extra) + '</span>' : '') + '</li>';
   };
