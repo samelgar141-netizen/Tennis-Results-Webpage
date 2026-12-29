@@ -189,7 +189,7 @@ describe('logging a result', () => {
 
   test('opponent, venue and date are checked', () => {
     err(win(sutton, { opponentId: 'sutton' }), /own team/);
-    err(win(sutton, { opponentId: 'riverside' }), /different division/);
+    err(win(sutton, { opponentId: 'riverside' }), /different league/);
     err(win(sutton, { opponentId: 'old' }), /valid opponent/);
     err(win(sutton, { opponentId: 'nobody' }), /valid opponent/);
     err(win(sutton, { venue: 'neutral' }), /home or away/);

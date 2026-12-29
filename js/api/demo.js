@@ -141,7 +141,7 @@ export function createDemoApi() {
       const mine = team(db, m.teamId), opp = team(db, opponentId);
       if (!opp || !opp.active) fail('Please choose a valid opponent.');
       if (opp.id === mine.id) fail("You can't play against your own team.");
-      if (opp.division !== mine.division) fail(`${opp.name} is in a different division.`);
+      if (opp.division !== mine.division) fail(`${opp.name} is in a different league.`);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(matchDate || '') || matchDate > daysAgo(-1) || matchDate < daysAgo(366)) {
         fail('Please enter the date the match was played.');
       }

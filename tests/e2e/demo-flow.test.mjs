@@ -107,7 +107,10 @@ test('results page shows the table and only confirmed matches', async () => {
   assert.ok(await page.$('.match.status-pending'), 'pending shown with the toggle');
   assert.ok(await page.$('.match.status-disputed .dispute-reason'));
   await page.selectOption('#division', 'Division 2');
-  assert.equal((await page.textContent('.hero .lede')).trim(), 'Division 2', 'the hero shows the selected division');
+  assert.equal((await page.textContent('.hero .lede')).trim(), 'League 2', 'the hero shows the selected league');
+  assert.deepEqual(await page.$$eval('#division option', (o) => o.map((x) => x.textContent)), ['League 1', 'League 2'], 'divisions are shown as leagues');
+  assert.equal(await page.textContent('#table-title'), 'League 2 table');
+  assert.equal(/division/i.test(await page.textContent('main')), false, 'no "division" anywhere on the page');
   assert.equal(await page.$$eval('.standings tbody tr', (t) => t.length), 3);
   // Division 2 has two unfinished matches: in the grid, the form guide and the match list.
   await checkGrid();
